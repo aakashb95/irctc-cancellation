@@ -2,31 +2,12 @@
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import axios from 'axios';
 import { differenceInHours, format, isBefore, parse, subHours } from 'date-fns';
 import React, { useEffect, useState } from 'react';
-import { Loader2 } from "lucide-react";
+import { Loader2, Upload } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { paymentMethods, calculateRefundAmount, PaymentMethod, calculatePaymentCharges } from "@/utils/paymentCalculations";
-
-interface PNRData {
-  pnrNumber: string;
-  dateOfJourney: string;
-  trainNumber: string;
-  trainName: string;
-  sourceStation: string;
-  destinationStation: string;
-  journeyClass: string;
-  bookingFare: number;
-  passengerList: {
-    passengerSerialNumber: number;
-    bookingStatus: string;
-    currentStatus: string;
-    bookingStatusDetails: string;
-    currentStatusDetails: string;
-  }[];
-  bookingDate: string;
-}
+import { DATE_FORMAT, PNRData, readETicketPdf } from "@/utils/eTicket";
 
 interface CancellationScenario {
   description: string;
@@ -40,7 +21,6 @@ interface CancellationScenario {
 }
 
 const IRCTCCancellationCalculator: React.FC = () => {
-  const [pnr, setPnr] = useState('');
   const [pnrData, setPnrData] = useState<PNRData | null>(null);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [cancellationScenarios, setCancellationScenarios] = useState<CancellationScenario[]>([]);
@@ -67,30 +47,21 @@ const IRCTCCancellationCalculator: React.FC = () => {
     }
   }, [pnrData]);
 
-  const fetchPnrDetails = async () => {
+  const handleTicketUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // let the same file be picked again
+    if (!file) return;
+
     setError(null);
     setCancellationScenarios([]);
     setPnrData(null);
     setIsLoading(true);
-
-    const baseUrl = process.env.NODE_ENV === 'development'
-      ? 'http://localhost:3001'
-      : 'https://irctc-cancellation.onrender.com';
-
     try {
-      const response = await axios.get(`${baseUrl}/api/pnr/${pnr}`);
-      if (response.data.success) {
-        setPnrData(response.data.data);
-        calculateCancellationScenarios(response.data.data);
-      } else {
-        setError(response.data.message || "Failed to fetch PNR details. Please try again.");
-      }
+      const data = await readETicketPdf(file);
+      setPnrData(data);
+      calculateCancellationScenarios(data);
     } catch (error) {
-      if (axios.isAxiosError(error) && error.response) {
-        setError(error.response.data.message || "An error occurred while fetching PNR details.");
-      } else {
-        setError("An error occurred while fetching PNR details.");
-      }
+      setError(error instanceof Error ? error.message : "Couldn't read this ticket.");
     } finally {
       setIsLoading(false);
     }
@@ -137,7 +108,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
 
     const getFlatRate = (classCode: string): number => {
       const flatRates: { [key: string]: number } = {
-        '1A': 240, '2A': 200, '3A': 180, 'CC': 180, 'SL': 120, '2S': 60
+        '1A': 240, 'EC': 240, '2A': 200, 'FC': 200, '3A': 180, '3E': 180, 'CC': 180, 'SL': 120, '2S': 60
       };
       return flatRates[classCode] || 60;
     };
@@ -200,6 +171,8 @@ const IRCTCCancellationCalculator: React.FC = () => {
       '1A': 'Air-Conditioned First Class',
       '2A': 'Air-Conditioned Two-Tier Class',
       '3A': 'Air-Conditioned Three-Tier Class',
+      '3E': 'AC Three-Tier Economy',
+      'EC': 'Executive Chair Car',
       'CC': 'AC Chair Class',
       'SL': 'Sleeper Class',
       '2S': 'Second Class'
@@ -244,28 +217,31 @@ const IRCTCCancellationCalculator: React.FC = () => {
     <div className="p-2 sm:p-4 max-w-6xl mx-auto">
       <div className="space-y-4">
         <div className="flex flex-col space-y-2">
-          <Input
-            type="text"
-            placeholder="Enter PNR number"
-            value={pnr}
-            onChange={(e) => setPnr(e.target.value)}
-            className="w-full"
-            disabled={isLoading}
-          />
-          <Button
-            onClick={fetchPnrDetails}
-            className="w-full"
-            disabled={isLoading}
-          >
-            {isLoading ? (
-              <>
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                Loading...
-              </>
-            ) : (
-              'Fetch PNR Details'
-            )}
+          <Button asChild className="w-full cursor-pointer" disabled={isLoading}>
+            <label>
+              {isLoading ? (
+                <>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Reading ticket...
+                </>
+              ) : (
+                <>
+                  <Upload className="mr-2 h-4 w-4" />
+                  Upload e-ticket PDF
+                </>
+              )}
+              <input
+                type="file"
+                accept="application/pdf"
+                className="sr-only"
+                onChange={handleTicketUpload}
+                disabled={isLoading}
+              />
+            </label>
           </Button>
+          <p className="text-xs text-center text-gray-500">
+            The ticket is read on your device and never uploaded anywhere.
+          </p>
         </div>
 
         {pnrData && (
@@ -280,7 +256,11 @@ const IRCTCCancellationCalculator: React.FC = () => {
                 <p>{`${pnrData.trainName} (${pnrData.trainNumber})`}</p>
 
                 <p className="font-semibold">Date of Journey:</p>
-                <p>{formatDate(pnrData.dateOfJourney)}</p>
+                <p>
+                  {pnrData.departureTimeUnknown
+                    ? `${format(parse(pnrData.dateOfJourney, DATE_FORMAT, new Date()), 'yyyy-MM-dd')} (departure time not on ticket)`
+                    : formatDate(pnrData.dateOfJourney)}
+                </p>
 
                 <p className="font-semibold">From:</p>
                 <p>{pnrData.sourceStation}</p>
