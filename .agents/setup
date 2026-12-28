@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepares an Amp orb: installs npm dependencies for backend/ and frontend/.
+# Prepares an Amp orb: installs npm dependencies for frontend/.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -30,5 +30,4 @@ install_deps() {
 }
 
 echo "node $(node -v), npm $(npm -v)"
-step "backend deps" install_deps backend
 step "frontend deps" install_deps frontend
