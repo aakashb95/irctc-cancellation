@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb: installs npm dependencies for backend/ and frontend/.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+step() {
+  local name="$1"; shift
+  local start=$SECONDS
+  echo "==> $name"
+  "$@"
+  echo "<== $name ($((SECONDS - start))s)"
+}
+
+# npm ci wipes node_modules every run; skip it when the installed tree
+# (node_modules/.package-lock.json) matches the lockfile, ignoring optional
+# packages for other platforms that npm never installs here.
+install_deps() {
+  local dir="$repo_root/$1"
+  local installed="$dir/node_modules/.package-lock.json"
+  if [ -f "$installed" ] \
+    && cmp -s <(jq -S --slurpfile i "$installed" '.packages | del(."")
+                  | with_entries(select(.value.optional != true or (.key as $k | $i[0].packages | has($k))))' \
+                  "$dir/package-lock.json") \
+              <(jq -S '.packages' "$installed"); then
+    echo "$1: node_modules matches package-lock.json, skipping"
+    return
+  fi
+  (cd "$dir" && npm ci --no-audit --no-fund)
+}
+
+echo "node $(node -v), npm $(npm -v)"
+step "backend deps" install_deps backend
+step "frontend deps" install_deps frontend
