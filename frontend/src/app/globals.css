@@ -67,3 +67,11 @@
     @apply bg-background text-foreground;
   }
 }
+@keyframes train-in {
+  from { transform: translateX(-24%); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.animate-train-in { animation: train-in 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .animate-train-in { animation: none; }
+}

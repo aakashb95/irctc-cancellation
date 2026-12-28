@@ -1,13 +1,18 @@
-import { format, parse } from 'date-fns';
+import { parse } from 'date-fns';
+
+export interface Station {
+  code: string;
+  name: string;
+}
 
 export interface PNRData {
   pnrNumber: string;
-  dateOfJourney: string;
+  departure: Date;
   departureTimeUnknown: boolean;
   trainNumber: string;
   trainName: string;
-  sourceStation: string;
-  destinationStation: string;
+  from: Station;
+  to: Station;
   journeyClass: string;
   bookingFare: number;
   passengerList: {
@@ -15,10 +20,7 @@ export interface PNRData {
     bookingStatus: string;
     currentStatus: string;
   }[];
-  bookingDate: string;
 }
-
-export const DATE_FORMAT = 'MMM d, yyyy h:mm:ss a';
 
 // Agent tickets (MakeMyTrip) print the class name without its code.
 const CLASS_NAMES: [RegExp, string][] = [
@@ -63,7 +65,7 @@ export const parseETicket = (items: string[]): PNRData => {
     ?? fail('travel class');
 
   const stationsText = header.slice(header.search(/Booked From|Boarding From/i), header.search(/\bPNR\b/));
-  const stations = Array.from(stationsText.matchAll(/\(([A-Z]{2,5})\)/g), m => m[1]);
+  const stations = Array.from(stationsText.matchAll(/^(.*?)\s*\(([A-Z]{2,5})\)$/gm), m => ({ name: m[1], code: m[2] }));
   if (stations.length < 2) fail('stations');
 
   // The departure time can be "N.A." on tickets booked before the schedule is out;
@@ -75,9 +77,6 @@ export const parseETicket = (items: string[]): PNRData => {
     : startDate
       ? toDate(startDate, 1, '00:00:00')
       : fail('departure date');
-
-  const booked = text.match(new RegExp(String.raw`(?:Booking Date|Ticket Printing Time)[\s\S]*?${DATE}\s+(\d{1,2}:\d{2}:\d{2})`));
-  const bookingDate = booked ? toDate(booked, 1, booked[4]) : new Date();
 
   const fare = text.match(/Ticket Fare\D*?([\d,]+(?:\.\d+)?)/)?.[1] ?? fail('ticket fare');
 
@@ -102,16 +101,15 @@ export const parseETicket = (items: string[]): PNRData => {
 
   return {
     pnrNumber,
-    dateOfJourney: format(departureDate, DATE_FORMAT),
+    departure: departureDate,
     departureTimeUnknown: !departure,
     trainNumber: train[1],
     trainName: train[2].trim(),
-    sourceStation: stations[stations.length - 2],
-    destinationStation: stations[stations.length - 1],
+    from: stations[stations.length - 2],
+    to: stations[stations.length - 1],
     journeyClass,
     bookingFare: Number(fare.replace(/,/g, '')),
     passengerList,
-    bookingDate: format(bookingDate, DATE_FORMAT),
   };
 };
 
