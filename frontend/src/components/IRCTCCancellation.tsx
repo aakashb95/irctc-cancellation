@@ -2,9 +2,10 @@
 import { TrainArt } from "@/components/TrainArt";
 import { PNRData, readETicketPdf } from "@/utils/eTicket";
 import { fetchPnrStatus } from "@/utils/pnrStatus";
+import { downloadReminder, googleCalendarUrl, Reminder } from "@/utils/calendar";
 import { calculatePaymentCharges, calculateRefundAmount, PaymentMethod, paymentMethods } from "@/utils/paymentCalculations";
-import { format, subMinutes } from 'date-fns';
-import { AlertCircle, ArrowRight, FileText, Loader2, RotateCcw } from "lucide-react";
+import { format, formatDistanceStrict, subMinutes } from 'date-fns';
+import { AlertCircle, ArrowRight, CalendarPlus, Clock, FileText, Loader2, RotateCcw } from "lucide-react";
 import React, { useEffect, useMemo, useState } from 'react';
 
 const CLASS_NAMES: Record<string, string> = {
@@ -203,6 +204,13 @@ const IRCTCCancellationCalculator: React.FC = () => {
   }
 
   const departed = !current;
+  const reminder: Reminder | null = current && next ? {
+    title: `Cancel train ${ticket.trainNumber} to get ${rupees(current.refund)} back`,
+    details: `PNR ${ticket.pnrNumber}, ${ticket.from.code} to ${ticket.to.code} on ${format(ticket.departure, 'd MMM')}. `
+      + `Cancel on IRCTC by ${format(current.endsAt, 'd MMM, h:mm a')}. After that, you get ${rupees(next.refund)}.`,
+    deadline: current.endsAt,
+    uid: `${ticket.pnrNumber}-${current.endsAt.getTime()}`,
+  } : null;
   const paymentFee = calculatePaymentCharges(ticket.bookingFare, paymentMethod);
 
   const checkAnother = (visibility: string) => (
@@ -295,13 +303,41 @@ const IRCTCCancellationCalculator: React.FC = () => {
                 <div className="flex justify-between"><dt className="text-slate-600">{paymentMethod.name} charges</dt><dd className="text-slate-900">−{rupees(paymentFee)}</dd></div>
               )}
             </dl>
-            <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
-              {next
-                ? next.refund > 0
-                  ? <>Cancel by <b>{when(current.endsAt)}</b> to get this. After that, it&apos;s {rupees(next.refund)}.</>
-                  : <>Cancel by <b>{when(current.endsAt)}</b> to get this. After that, you get nothing.</>
-                : <>It&apos;s too late to get money back on this ticket.</>}
-            </p>
+            {next ? (
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+                    <Clock className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium uppercase tracking-wide text-amber-800">Cancel by</p>
+                    <p className="font-semibold text-slate-900">{format(current.endsAt, 'EEE d MMM · h:mm\u00a0a')}</p>
+                    <p className="mt-0.5 text-sm text-slate-600">
+                      {formatDistanceStrict(current.endsAt, now)} left. After that, {next.refund > 0 ? `you get ${rupees(next.refund)}` : 'you get nothing'}.
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 flex gap-2">
+                  <button
+                    onClick={() => downloadReminder(reminder!)}
+                    className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-sm font-medium text-white hover:bg-slate-800"
+                  >
+                    <CalendarPlus className="h-4 w-4" />
+                    Add reminder
+                  </button>
+                  <a
+                    href={googleCalendarUrl(reminder!)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex h-9 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Google Calendar
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <p className="mt-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">It&apos;s too late to get money back on this ticket.</p>
+            )}
           </>
         )}
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
