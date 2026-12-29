@@ -3,9 +3,9 @@ import { HomeTrain, TrainArt } from "@/components/TrainArt";
 import { PNRData, readETicketPdf } from "@/utils/eTicket";
 import { fetchPnrStatus } from "@/utils/pnrStatus";
 import { downloadReminder, googleCalendarUrl, Reminder } from "@/utils/calendar";
-import { istDay, istWhen } from "@/utils/ist";
+import { chartPreparedAt, istDay, istWhen } from "@/utils/ist";
 import { calculatePaymentCharges, calculateRefundAmount, PaymentMethod, paymentMethods } from "@/utils/paymentCalculations";
-import { differenceInMinutes, subMinutes } from 'date-fns';
+import { differenceInMinutes, subHours, subMinutes } from 'date-fns';
 import { AlertCircle, ArrowRight, CalendarPlus, ChevronDown, FileText, Loader2, RotateCcw } from "lucide-react";
 import React, { useEffect, useMemo, useState } from 'react';
 
@@ -87,29 +87,36 @@ const getSlabs = (ticket: PNRData, paymentMethod: PaymentMethod): Slab[] => {
     part * fare >= flat.beforeGst ? share(part) : { ...flat, basis: `Minimum, ${flat.basis}` };
   const everything = { beforeGst: fare, basis: 'The whole fare', keepAll: true };
 
-  const steps: { label: string; minutesBefore: number; beforeGst: number; basis: string; keepAll?: boolean }[] = {
+  const before = (hours: number) => subHours(ticket.departure, hours);
+  // E-tickets can't be cancelled once the first reservation chart is made, so the
+  // last refund window closes then, even where the rules give a later cut-off.
+  const chart = chartPreparedAt(ticket.departure);
+  const until = (date: Date) => (date < chart ? date : chart);
+
+  const steps: { label: string; endsAt: Date; beforeGst: number; basis: string; keepAll?: boolean }[] = {
     waitlist: [
-      { label: 'More than 30 minutes before', minutesBefore: 30, ...perPerson(60) },
-      { label: 'Less than 30 minutes before', minutesBefore: 0, ...everything },
+      { label: 'More than 30 minutes before', endsAt: subMinutes(ticket.departure, 30), ...perPerson(60) },
+      { label: 'Less than 30 minutes before', endsAt: ticket.departure, ...everything },
     ],
     strict: [
-      { label: 'More than 3 days before', minutesBefore: 72 * 60, ...share(0.25) },
-      { label: '3 days to 8 hours before', minutesBefore: 8 * 60, ...share(0.5) },
-      { label: 'Less than 8 hours before', minutesBefore: 0, ...everything },
+      { label: 'More than 3 days before', endsAt: until(before(72)), ...share(0.25) },
+      { label: 'Until the chart is made', endsAt: until(before(8)), ...share(0.5) },
+      { label: 'After the chart is made', endsAt: ticket.departure, ...everything },
     ],
     standard: [
-      { label: 'More than 2 days before', minutesBefore: 48 * 60, ...flat },
-      { label: '2 days to 12 hours before', minutesBefore: 12 * 60, ...shareOrFlat(0.25) },
-      { label: '12 to 4 hours before', minutesBefore: 4 * 60, ...shareOrFlat(0.5) },
-      { label: 'Less than 4 hours before', minutesBefore: 0, ...everything },
+      { label: 'More than 2 days before', endsAt: until(before(48)), ...flat },
+      { label: '2 days to 12 hours before', endsAt: until(before(12)), ...shareOrFlat(0.25) },
+      { label: 'Until the chart is made', endsAt: chart, ...shareOrFlat(0.5) },
+      { label: 'After the chart is made', endsAt: ticket.departure, ...everything },
     ],
   }[getRule(ticket)];
 
-  return steps.map(({ label, minutesBefore, beforeGst, basis, keepAll }) => {
+  // A stage that the chart cuts off before it starts never happens.
+  return steps.filter((step, i) => i === 0 || step.endsAt > steps[i - 1].endsAt).map(({ label, endsAt, beforeGst, basis, keepAll }) => {
     const charge = keepAll ? fare : Math.min(fare, withGst(ticket, beforeGst));
     return {
       label,
-      endsAt: subMinutes(ticket.departure, minutesBefore),
+      endsAt,
       basis,
       beforeGst: Math.min(beforeGst, charge),
       charge,
@@ -132,8 +139,8 @@ const Row = ({ label, note, amount }: { label: string; note?: string; amount: st
 
 const RULE_NOTES: Record<Rule, string> = {
   waitlist: 'RAC and waiting list tickets only lose ₹60 per person.',
-  strict: 'Vande Bharat Sleeper and Amrit Bharat tickets lose a quarter of the fare, then half.',
-  standard: 'Confirmed tickets lose a flat charge, then a quarter of the fare, then half.',
+  strict: 'Vande Bharat Sleeper and Amrit Bharat tickets lose a quarter of the fare, then half. Once the chart is made, you can\'t cancel.',
+  standard: 'Confirmed tickets lose a flat charge, then a quarter of the fare, then half. Once the chart is made, you can\'t cancel.',
 };
 
 const IRCTCCancellationCalculator: React.FC = () => {

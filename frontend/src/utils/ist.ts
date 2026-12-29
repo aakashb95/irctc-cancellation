@@ -31,3 +31,16 @@ export const istWhen = (date: Date) => {
   const p = parts(date);
   return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute} ${p.dayPeriod}`;
 };
+
+/**
+ * When the first reservation chart is made, as Indian Railways has done since July 2025:
+ * by 9 PM the night before for trains leaving between 5 AM and 2 PM, otherwise 8 hours
+ * before departure. Uses the boarding time, as the ticket doesn't give the origin time.
+ */
+export const chartPreparedAt = (departure: Date) => {
+  const local = new Date(departure.getTime() + IST_OFFSET_MINUTES * 60_000);
+  const hour = local.getUTCHours();
+  return hour >= 5 && hour < 14
+    ? istDate(local.getUTCFullYear(), local.getUTCMonth() + 1, local.getUTCDate() - 1, 21)
+    : new Date(departure.getTime() - 8 * 60 * 60_000);
+};

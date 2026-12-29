@@ -1,11 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { expectBreakdown, expectRefundNow, expectStages, freezeTime, lookUpPnr, ticketPdf, uploadFile, uploadHtmlAsPdf, uploadTicket } from './fixtures';
+import { expectBreakdown, expectRefundNow, expectStageLabels, expectStages, freezeTime, lookUpPnr, ticketPdf, uploadFile, uploadHtmlAsPdf, uploadTicket } from './fixtures';
 
 // Expected amounts are worked out by hand from the Indian Railways refund rules:
 // confirmed tickets pay a flat charge per person (1A/EC ₹240, 2A ₹200, 3A/CC/3E ₹180,
 // SL ₹120, 2S ₹60) up to 48 h before, then 25% and 50% of the fare (never below the
-// flat charge), and nothing in the last 4 h. AC classes add 5% GST to the charge.
+// flat charge), and nothing once the first reservation chart is made: 8 h before
+// departure, or 9 PM the night before for trains leaving 5 AM to 2 PM. The rules
+// say 4 h, but e-tickets can't be cancelled after the chart. AC classes add 5% GST.
 // Unless a test says otherwise, the default ticket is AC 2 Tier, 2 people,
 // fare ₹7,690, leaving Sun 10 Jan 2027 at 4:55 PM, checked on Fri 1 Jan at 10 AM.
 
@@ -21,7 +23,7 @@ test.describe('confirmed ticket', () => {
     await expectRefundNow(page, '₹7,270');
     // Next: 25% of 7,690 = 1,922.50, + GST = 2,018.625; 7,690 − 2,018.625 = 5,671.375
     await expect(page.getByText('Drops to ₹5,671.38 after Fri 8 Jan, 4:55 PM')).toBeVisible();
-    // 50%: 3,845 + GST = 4,037.25; 7,690 − 4,037.25 = 3,652.75. Last 4 hours: nothing.
+    // 50%: 3,845 + GST = 4,037.25; 7,690 − 4,037.25 = 3,652.75. After the chart: nothing.
     await expectStages(page, ['₹7,270', '₹5,671.38', '₹3,652.75', '₹0']);
     await expectBreakdown(page, [
       ['Ticket fare', '₹7,690'],
@@ -43,7 +45,7 @@ test.describe('confirmed ticket', () => {
     ]);
   });
 
-  test('in the last 4 hours the breakdown shows the whole fare kept', async ({ page, browser }) => {
+  test('after the chart the breakdown shows the whole fare kept', async ({ page, browser }) => {
     await freezeTime(page, '2027-01-10T14:00');
     await uploadTicket(page, browser);
     await expectBreakdown(page, [
@@ -55,7 +57,7 @@ test.describe('confirmed ticket', () => {
 
   const stages = [
     { at: '2027-01-09T10:00', refund: '₹5,671.38', label: '48 to 12 hours before: 25%' },
-    { at: '2027-01-10T06:00', refund: '₹3,652.75', label: '12 to 4 hours before: 50%' },
+    { at: '2027-01-10T06:00', refund: '₹3,652.75', label: '12 hours before until the chart: 50%' },
   ];
   for (const { at, refund, label } of stages) {
     test(label, async ({ page, browser }) => {
@@ -65,7 +67,7 @@ test.describe('confirmed ticket', () => {
     });
   }
 
-  test('less than 4 hours before: nothing back', async ({ page, browser }) => {
+  test('within 4 hours: nothing back', async ({ page, browser }) => {
     await freezeTime(page, '2027-01-10T14:00');
     await uploadTicket(page, browser);
     await expectRefundNow(page, '₹0');
@@ -138,6 +140,36 @@ test.describe('confirmed ticket', () => {
     // Net banking: flat ₹10 → 7,260
     await page.getByLabel('Paid with').selectOption('Net Banking');
     await expectRefundNow(page, '₹7,260');
+  });
+});
+
+test.describe('reservation chart', () => {
+  test('nothing back once the chart is made, even 7 hours before', async ({ page, browser }) => {
+    // Leaves 4:55 PM, so the chart is made 8 hours before, at 8:55 AM.
+    await freezeTime(page, '2027-01-10T10:00');
+    await uploadTicket(page, browser);
+    await expectRefundNow(page, '₹0');
+  });
+
+  test('matches ixigo for a 23:35 train', async ({ page, browser }) => {
+    await uploadTicket(page, browser, {
+      travelClass: 'THIRD AC (3A)', departure: '23:35 23-Jan-2027', startDate: '23-Jan-2027', fare: '2,218.00',
+      passengers: [['CNF/B2/40/LOWER', 'CNF/B2/40/LOWER']],
+    });
+    // ixigo shows ₹190, ₹582, ₹1165 per passenger, then no refund after 23 Jan 15:35.
+    // Flat 180 + GST = 189 → 2,029. 25%: 554.50 + GST = 582.225 → 1,635.775.
+    // 50%: 1,109 + GST = 1,164.45 → 1,053.55. Chart at 23:35 − 8 h = 15:35.
+    await expectStages(page, ['₹2,029', '₹1,635.78', '₹1,053.55', '₹0']);
+    await expectStageLabels(page, [
+      'Until Thu 21 Jan, 11:35 PM', 'Until Sat 23 Jan, 11:35 AM', 'Until Sat 23 Jan, 3:35 PM', 'After the chart is made',
+    ]);
+  });
+
+  test('a midday train skips the 50% stage, as its chart is made the night before', async ({ page, browser }) => {
+    // Leaves 1 PM, so the chart is made at 9 PM the night before, earlier than 12 hours before.
+    await uploadTicket(page, browser, { departure: '13:00 10-Jan-2027' });
+    await expectStages(page, ['₹7,270', '₹5,671.38', '₹0']);
+    await expectStageLabels(page, ['Until Fri 8 Jan, 1:00 PM', 'Until Sat 9 Jan, 9:00 PM', 'After the chart is made']);
   });
 });
 

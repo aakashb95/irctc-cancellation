@@ -105,3 +105,10 @@ export const expectBreakdown = async (page: Page, rows: [string, string][]) => {
   if (!(await details.evaluate((d) => (d as HTMLDetailsElement).open))) await page.getByText('See all charges').click();
   await expect(details.locator('dl > div')).toHaveText(rows.map(([label, amount]) => `${label}${amount}`));
 };
+
+/** Opens "See all charges" and checks the label of each stage under "If you wait". */
+export const expectStageLabels = async (page: Page, labels: string[]) => {
+  const details = page.locator('details');
+  if (!(await details.evaluate((d) => (d as HTMLDetailsElement).open))) await page.getByText('See all charges').click();
+  await expect(details.locator('li span:first-child')).toHaveText(labels);
+};
