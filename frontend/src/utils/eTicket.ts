@@ -134,6 +134,8 @@ export const readETicketPdf = async (file: File): Promise<PNRData> => {
   } catch {
     throw new Error("We couldn't open this file. Please upload a PDF.");
   }
-  const { items } = await (await doc.getPage(1)).getTextContent();
-  return parseETicket(items.map(item => ('str' in item ? item.str : '')));
+  // A booking with many passengers pushes the fare onto the next page.
+  const pages = await Promise.all(Array.from({ length: doc.numPages }, async (_, i) =>
+    (await (await doc.getPage(i + 1)).getTextContent()).items));
+  return parseETicket(pages.flat().map(item => ('str' in item ? item.str : '')));
 };
