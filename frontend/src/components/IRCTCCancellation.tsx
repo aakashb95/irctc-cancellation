@@ -3,7 +3,7 @@ import { TrainArt } from "@/components/TrainArt";
 import { PNRData, readETicketPdf } from "@/utils/eTicket";
 import { fetchPnrStatus } from "@/utils/pnrStatus";
 import { calculatePaymentCharges, calculateRefundAmount, PaymentMethod, paymentMethods } from "@/utils/paymentCalculations";
-import { differenceInHours, differenceInMinutes, format, subHours } from 'date-fns';
+import { differenceInHours, differenceInMinutes, format, subHours, subMinutes } from 'date-fns';
 import { AlertCircle, ArrowRight, FileText, Loader2, RotateCcw } from "lucide-react";
 import React, { useEffect, useMemo, useState } from 'react';
 
@@ -34,9 +34,31 @@ const timeUntil = (date: Date, now: Date) => {
   return `${differenceInMinutes(date, now)} min`;
 };
 
+// RAC and waitlisted passengers pay only clerkage: ₹60 each, plus 5% GST in AC classes.
+const CLERKAGE = 60;
+const NON_AC = new Set(['SL', '2S']);
+
+const statusOf = (p: PNRData['passengerList'][number]) => p.currentStatus || p.bookingStatus;
+
+// One RAC or waitlisted passenger puts the whole ticket under the clerkage rule,
+// as long as every passenger is cancelled together.
+const isWaitlisted = (ticket: PNRData) =>
+  ticket.passengerList.some(p => /^(RAC|[A-Z]*WL)/i.test(statusOf(p)));
+
 const getSlabs = (ticket: PNRData, paymentMethod: PaymentMethod): Slab[] => {
   const fare = ticket.bookingFare;
-  const flat = (FLAT_RATES[ticket.journeyClass] ?? 60) * ticket.passengerList.length;
+  const passengers = ticket.passengerList.length;
+  const refundAfter = (charge: number) => Math.max(0, calculateRefundAmount(fare, charge, paymentMethod));
+
+  if (isWaitlisted(ticket)) {
+    const clerkage = CLERKAGE * (NON_AC.has(ticket.journeyClass) ? 1 : 1.05) * passengers;
+    return [
+      { label: 'Up to 30 minutes before departure', endsAt: subMinutes(ticket.departure, 30), charge: clerkage },
+      { label: 'Last 30 minutes before departure', endsAt: ticket.departure, charge: fare },
+    ].map(slab => ({ ...slab, refund: refundAfter(slab.charge) }));
+  }
+
+  const flat = (FLAT_RATES[ticket.journeyClass] ?? 60) * passengers;
   return [
     { label: 'More than 48 hours before departure', hoursBefore: 48, charge: flat },
     { label: '48 to 12 hours before departure', hoursBefore: 12, charge: Math.max(0.25 * fare, flat) },
@@ -46,7 +68,7 @@ const getSlabs = (ticket: PNRData, paymentMethod: PaymentMethod): Slab[] => {
     label,
     endsAt: subHours(ticket.departure, hoursBefore),
     charge,
-    refund: Math.max(0, calculateRefundAmount(fare, charge, paymentMethod)),
+    refund: refundAfter(charge),
   }));
 };
 
@@ -217,8 +239,8 @@ const IRCTCCancellationCalculator: React.FC = () => {
           {ticket.passengerList.map((passenger) => (
             <li key={passenger.passengerSerialNumber} className="flex items-center justify-between gap-2 text-sm">
               <span className="text-slate-600">Passenger {passenger.passengerSerialNumber}</span>
-              <span className={`rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(passenger.currentStatus || passenger.bookingStatus)}`}>
-                {passenger.currentStatus || passenger.bookingStatus}
+              <span className={`rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(statusOf(passenger))}`}>
+                {statusOf(passenger)}
               </span>
             </li>
           ))}
@@ -290,7 +312,10 @@ const IRCTCCancellationCalculator: React.FC = () => {
           })}
         </ol>
         <p className="mt-5 border-t border-slate-100 pt-4 text-xs leading-relaxed text-slate-500">
-          Estimates for confirmed tickets under Indian Railways refund rules. Refunds also leave out the
+          {isWaitlisted(ticket)
+            ? <>Some passengers are RAC or waitlisted, so cancelling every passenger together returns the fare minus ₹60 clerkage each{NON_AC.has(ticket.journeyClass) ? '' : ' plus GST'}. If the ticket is still fully waitlisted when the chart is made, it&apos;s cancelled and refunded this way automatically.</>
+            : <>Estimates for confirmed tickets under Indian Railways refund rules.</>}
+          {' '}Refunds also leave out the
           {' '}{paymentMethod.name} fee of {rupees(calculatePaymentCharges(ticket.bookingFare, paymentMethod))} and IRCTC&apos;s convenience fee.
         </p>
       </section>
