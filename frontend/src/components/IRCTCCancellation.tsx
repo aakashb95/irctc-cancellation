@@ -3,7 +3,7 @@ import { TrainArt } from "@/components/TrainArt";
 import { PNRData, readETicketPdf } from "@/utils/eTicket";
 import { fetchPnrStatus } from "@/utils/pnrStatus";
 import { calculatePaymentCharges, calculateRefundAmount, PaymentMethod, paymentMethods } from "@/utils/paymentCalculations";
-import { differenceInHours, differenceInMinutes, format, subHours, subMinutes } from 'date-fns';
+import { format, subMinutes } from 'date-fns';
 import { AlertCircle, ArrowRight, FileText, Loader2, RotateCcw } from "lucide-react";
 import React, { useEffect, useMemo, useState } from 'react';
 
@@ -18,7 +18,7 @@ const FLAT_RATES: Record<string, number> = {
 };
 
 interface Slab {
-  label: string;
+  label: string; // when this fee applies, in plain words
   endsAt: Date;
   charge: number;
   refund: number;
@@ -27,50 +27,73 @@ interface Slab {
 const rupees = (amount: number) =>
   amount.toLocaleString('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: amount % 1 ? 2 : 0 });
 
-const timeUntil = (date: Date, now: Date) => {
-  const hours = differenceInHours(date, now);
-  if (hours >= 48) return `${Math.floor(hours / 24)} days ${hours % 24} h`;
-  if (hours >= 1) return `${hours} h ${differenceInMinutes(date, now) % 60} min`;
-  return `${differenceInMinutes(date, now)} min`;
-};
+const when = (date: Date) => format(date, 'EEE d MMM, h:mm\u00a0a');
 
-// RAC and waitlisted passengers pay only clerkage: ₹60 each, plus 5% GST in AC classes.
-const CLERKAGE = 60;
 const NON_AC = new Set(['SL', '2S']);
+// AC classes pay 5% GST on top of the cancellation fee.
+const withGst = (ticket: PNRData, fee: number) => NON_AC.has(ticket.journeyClass) ? fee : fee * 1.05;
 
 const statusOf = (p: PNRData['passengerList'][number]) => p.currentStatus || p.bookingStatus;
 
-// One RAC or waitlisted passenger puts the whole ticket under the clerkage rule,
+// One RAC or waitlisted passenger puts the whole ticket under the waitlist rule,
 // as long as every passenger is cancelled together.
 const isWaitlisted = (ticket: PNRData) =>
   ticket.passengerList.some(p => /^(RAC|[A-Z]*WL)/i.test(statusOf(p)));
 
+// Vande Bharat Sleeper and the new Amrit Bharat trains have stricter rules since January 2026.
+const hasStrictRules = (ticket: PNRData) =>
+  /VANDE ?BHARAT (SL|SLP|SLEEPER)|\bVB SL|AMRIT ?BHARAT/i.test(ticket.trainName);
+
+type Rule = 'waitlist' | 'strict' | 'standard';
+
+const getRule = (ticket: PNRData): Rule =>
+  isWaitlisted(ticket) ? 'waitlist' : hasStrictRules(ticket) ? 'strict' : 'standard';
+
 const getSlabs = (ticket: PNRData, paymentMethod: PaymentMethod): Slab[] => {
   const fare = ticket.bookingFare;
   const passengers = ticket.passengerList.length;
-  const refundAfter = (charge: number) => Math.max(0, calculateRefundAmount(fare, charge, paymentMethod));
-
-  if (isWaitlisted(ticket)) {
-    const clerkage = CLERKAGE * (NON_AC.has(ticket.journeyClass) ? 1 : 1.05) * passengers;
-    return [
-      { label: 'Up to 30 minutes before departure', endsAt: subMinutes(ticket.departure, 30), charge: clerkage },
-      { label: 'Last 30 minutes before departure', endsAt: ticket.departure, charge: fare },
-    ].map(slab => ({ ...slab, refund: refundAfter(slab.charge) }));
-  }
-
+  const fee = (amount: number) => Math.min(fare, withGst(ticket, amount));
   const flat = (FLAT_RATES[ticket.journeyClass] ?? 60) * passengers;
-  return [
-    { label: 'More than 48 hours before departure', hoursBefore: 48, charge: flat },
-    { label: '48 to 12 hours before departure', hoursBefore: 12, charge: Math.max(0.25 * fare, flat) },
-    { label: '12 to 4 hours before departure', hoursBefore: 4, charge: Math.max(0.5 * fare, flat) },
-    { label: 'Less than 4 hours before departure', hoursBefore: 0, charge: fare },
-  ].map(({ label, hoursBefore, charge }) => ({
+
+  const steps: { label: string; minutesBefore: number; charge: number }[] = {
+    waitlist: [
+      { label: 'More than 30 minutes before', minutesBefore: 30, charge: fee(60 * passengers) },
+      { label: 'Less than 30 minutes before', minutesBefore: 0, charge: fare },
+    ],
+    strict: [
+      { label: 'More than 3 days before', minutesBefore: 72 * 60, charge: fee(0.25 * fare) },
+      { label: '3 days to 8 hours before', minutesBefore: 8 * 60, charge: fee(0.5 * fare) },
+      { label: 'Less than 8 hours before', minutesBefore: 0, charge: fare },
+    ],
+    standard: [
+      { label: 'More than 2 days before', minutesBefore: 48 * 60, charge: fee(flat) },
+      { label: '2 days to 12 hours before', minutesBefore: 12 * 60, charge: fee(Math.max(0.25 * fare, flat)) },
+      { label: '12 to 4 hours before', minutesBefore: 4 * 60, charge: fee(Math.max(0.5 * fare, flat)) },
+      { label: 'Less than 4 hours before', minutesBefore: 0, charge: fare },
+    ],
+  }[getRule(ticket)];
+
+  return steps.map(({ label, minutesBefore, charge }) => ({
     label,
-    endsAt: subHours(ticket.departure, hoursBefore),
+    endsAt: subMinutes(ticket.departure, minutesBefore),
     charge,
-    refund: refundAfter(charge),
+    refund: Math.max(0, calculateRefundAmount(fare, charge, paymentMethod)),
   }));
 };
+
+const RULE_NOTES: Record<Rule, string> = {
+  waitlist: "Someone on this ticket is RAC or on the waiting list, so you only pay ₹60 per person if you cancel the whole ticket. If it's still on the waiting list when the chart is made, it's cancelled and refunded for you.",
+  strict: 'Vande Bharat Sleeper and Amrit Bharat trains cost more to cancel: a quarter of the fare at first, then half.',
+  standard: "These are Indian Railways' cancellation charges for confirmed tickets.",
+};
+
+// "CNF B4 57" -> "Confirmed B4 57", "GNWL 21" -> "Waitlist 21"
+const statusLabel = (status: string) =>
+  status
+    .replace(/^CNF\b\s*\/?/i, 'Confirmed ')
+    .replace(/^[A-Z]*WL\s*\/?\s*(\d+)/i, 'Waiting list $1')
+    .replace(/\//g, ' ')
+    .trim();
 
 const statusColor = (status: string) =>
   /^CNF/i.test(status) ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
@@ -98,7 +121,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
     try {
       setTicket(await read());
     } catch (error) {
-      setError(error instanceof Error ? error.message : "Couldn't read this ticket.");
+      setError(error instanceof Error ? error.message : "We couldn't read this ticket.");
     } finally {
       setLoading(null);
     }
@@ -132,7 +155,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
               id="pnr"
               inputMode="numeric"
               autoComplete="off"
-              placeholder="10-digit PNR"
+              placeholder="10 digits"
               value={pnr}
               onChange={(e) => setPnr(e.target.value.replace(/\D/g, '').slice(0, 10))}
               className="h-12 min-w-0 flex-1 rounded-xl border border-slate-200 px-4 text-lg tracking-widest text-slate-900 placeholder:text-base placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
@@ -165,7 +188,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
           </span>
           <span className="min-w-0">
             <span className="block font-medium text-slate-900">Upload your e-ticket PDF</span>
-            <span className="block text-xs text-slate-500">The ERS that IRCTC emails you. Read on your device, never uploaded.</span>
+            <span className="block text-xs text-slate-500">The PDF that IRCTC emails you. It stays on your phone.</span>
           </span>
           <input
             type="file"
@@ -180,6 +203,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
   }
 
   const departed = !current;
+  const paymentFee = calculatePaymentCharges(ticket.bookingFare, paymentMethod);
 
   const checkAnother = (visibility: string) => (
     <button
@@ -227,10 +251,10 @@ const IRCTCCancellationCalculator: React.FC = () => {
                 ? format(ticket.departure, 'EEE, d MMM yyyy')
                 : format(ticket.departure, 'EEE, d MMM · h:mm\u00a0a')}
             </p>
-            {ticket.departureTimeUnknown && <p className="text-xs text-amber-700">Time not printed on ticket</p>}
+            {ticket.departureTimeUnknown && <p className="text-xs text-amber-700">Time not on ticket</p>}
           </div>
           <div className="text-right">
-            <p className="text-xs text-slate-500">Ticket fare</p>
+            <p className="text-xs text-slate-500">Fare</p>
             <p className="font-medium text-slate-900">{rupees(ticket.bookingFare)}</p>
           </div>
         </div>
@@ -240,7 +264,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
             <li key={passenger.passengerSerialNumber} className="flex items-center justify-between gap-2 text-sm">
               <span className="text-slate-600">Passenger {passenger.passengerSerialNumber}</span>
               <span className={`rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(statusOf(passenger))}`}>
-                {statusOf(passenger)}
+                {statusLabel(statusOf(passenger))}
               </span>
             </li>
           ))}
@@ -255,24 +279,33 @@ const IRCTCCancellationCalculator: React.FC = () => {
       <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
         {departed ? (
           <>
-            <p className="text-sm font-medium text-slate-500">This train has departed</p>
-            <p className="mt-1 text-sm text-slate-600">Online cancellation is closed. For a refund after departure, file a TDR on IRCTC.</p>
+            <p className="font-semibold text-slate-900">This train has left</p>
+            <p className="mt-1 text-sm text-slate-600">You can&apos;t cancel it online any more. To ask for a refund, file a TDR in the IRCTC app.</p>
           </>
         ) : (
           <>
-            <p className="text-sm font-medium text-slate-500">If you cancel now, you get back</p>
+            <p className="text-sm font-medium text-slate-500">Cancel now and you&apos;ll get</p>
             <p className={`mt-1 text-4xl font-bold tracking-tight ${current.refund > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
               {rupees(current.refund)}
             </p>
-            <p className="mt-2 text-sm text-slate-600">
+            <dl className="mt-4 space-y-1.5 text-sm">
+              <div className="flex justify-between"><dt className="text-slate-600">Fare</dt><dd className="text-slate-900">{rupees(ticket.bookingFare)}</dd></div>
+              <div className="flex justify-between"><dt className="text-slate-600">Cancellation charge</dt><dd className="text-slate-900">−{rupees(current.charge)}</dd></div>
+              {paymentFee > 0 && (
+                <div className="flex justify-between"><dt className="text-slate-600">{paymentMethod.name} charges</dt><dd className="text-slate-900">−{rupees(paymentFee)}</dd></div>
+              )}
+            </dl>
+            <p className="mt-4 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
               {next
-                ? <>Drops to <span className="font-semibold text-slate-900">{rupees(next.refund)}</span> in {timeUntil(current.endsAt, now)}, at {format(current.endsAt, 'd MMM, h:mm\u00a0a')}.</>
-                : <>Departs in {timeUntil(current.endsAt, now)}.</>}
+                ? next.refund > 0
+                  ? <>Cancel by <b>{when(current.endsAt)}</b> to get this. After that, it&apos;s {rupees(next.refund)}.</>
+                  : <>Cancel by <b>{when(current.endsAt)}</b> to get this. After that, you get nothing.</>
+                : <>It&apos;s too late to get money back on this ticket.</>}
             </p>
           </>
         )}
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <span className="text-sm text-slate-600">Paid with</span>
+          <span className="text-sm text-slate-600">You paid with</span>
           <select
             value={paymentMethod.name}
             onChange={(e) => setPaymentMethod(paymentMethods.find(m => m.name === e.target.value) ?? paymentMethods[0])}
@@ -285,7 +318,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
 
       {/* Timeline */}
       <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-        <h2 className="font-semibold text-slate-900">How your refund drops</h2>
+        <h2 className="font-semibold text-slate-900">If you cancel later</h2>
         <ol className="mt-4">
           {slabs.map((slab, index) => {
             const isPast = now >= slab.endsAt;
@@ -297,14 +330,18 @@ const IRCTCCancellationCalculator: React.FC = () => {
                 <div className={`flex min-w-0 flex-1 items-start justify-between gap-3 ${isPast ? 'opacity-50' : ''}`}>
                   <div className="min-w-0">
                     <p className="flex items-center gap-2 text-sm font-medium text-slate-900">
-                      {isPast ? 'Passed' : `Until ${format(slab.endsAt, 'd MMM, h:mm\u00a0a')}`}
-                      {isCurrent && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">NOW</span>}
+                      {slab.label}
                     </p>
-                    <p className="text-xs text-slate-500">{slab.label}</p>
+                    <p className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
+                      {isCurrent && <span className="rounded-full bg-emerald-100 px-1.5 py-px text-[11px] font-semibold text-emerald-700">Now</span>}
+                      {isPast ? 'Over' : index === slabs.length - 1 ? `From ${when(slabs[index - 1].endsAt)}` : `Until ${when(slab.endsAt)}`}
+                    </p>
                   </div>
                   <div className="shrink-0 text-right">
-                    <p className={`text-sm font-semibold ${isPast ? 'text-slate-500 line-through' : 'text-slate-900'}`}>{rupees(slab.refund)}</p>
-                    <p className="text-xs text-slate-500">−{rupees(slab.charge)} charge</p>
+                    <p className={`text-sm font-semibold ${isPast ? 'text-slate-500 line-through' : 'text-slate-900'}`}>
+                      {rupees(slab.refund)}
+                    </p>
+                    {slab.refund > 0 && <p className="text-xs text-slate-500">{rupees(slab.charge)} charge</p>}
                   </div>
                 </div>
               </li>
@@ -312,11 +349,9 @@ const IRCTCCancellationCalculator: React.FC = () => {
           })}
         </ol>
         <p className="mt-5 border-t border-slate-100 pt-4 text-xs leading-relaxed text-slate-500">
-          {isWaitlisted(ticket)
-            ? <>Some passengers are RAC or waitlisted, so cancelling every passenger together returns the fare minus ₹60 clerkage each{NON_AC.has(ticket.journeyClass) ? '' : ' plus GST'}. If the ticket is still fully waitlisted when the chart is made, it&apos;s cancelled and refunded this way automatically.</>
-            : <>Estimates for confirmed tickets under Indian Railways refund rules.</>}
-          {' '}Refunds also leave out the
-          {' '}{paymentMethod.name} fee of {rupees(calculatePaymentCharges(ticket.bookingFare, paymentMethod))} and IRCTC&apos;s convenience fee.
+          {RULE_NOTES[getRule(ticket)]}
+          {NON_AC.has(ticket.journeyClass) ? '' : ' AC tickets also pay 5% GST on the charge.'}
+          {' '}You don&apos;t get IRCTC&apos;s convenience fee back.
         </p>
       </section>
       {checkAnother('flex lg:hidden')}

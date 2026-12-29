@@ -30,16 +30,16 @@ export const fetchPnrStatus = async (pnr: string): Promise<PNRData> => {
     const response = await fetch(`https://api.confirmtkt.com/api/pnr/status/${pnr}`, { signal: AbortSignal.timeout(15000) });
     data = await response.json();
   } catch {
-    throw new Error("Couldn't reach the PNR service. Try again, or upload your e-ticket PDF instead.");
+    throw new Error("We couldn't check this PNR right now. Try again, or upload your e-ticket PDF.");
   }
   if (data.ErrorCode === 201) {
-    throw new Error("This PNR has expired or isn't active yet. PNRs disappear a few days after the journey.");
+    throw new Error("We couldn't find this PNR. It may be wrong, or the journey may be over.");
   }
   if (data.Error) throw new Error(`${data.Error}.`.replace(/\.\.$/, '.'));
 
   const fare = Number(data.BookingFare || data.TicketFare);
   if (!fare || !data.Doj || !data.PassengerStatus?.length) {
-    throw new Error("The PNR service didn't return the fare for this ticket. Upload your e-ticket PDF instead.");
+    throw new Error("We couldn't get the fare for this PNR. Please upload your e-ticket PDF.");
   }
 
   return {

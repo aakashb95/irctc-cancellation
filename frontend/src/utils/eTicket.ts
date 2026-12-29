@@ -50,10 +50,10 @@ export const parseETicket = (items: string[]): PNRData => {
   const lines = items.map(s => s.trim()).filter(Boolean);
   const text = lines.join('\n');
   if (text.length < 50) {
-    throw new Error('This PDF has no readable text, so it may be a scan or photo. Upload the original e-ticket PDF from IRCTC or your booking app.');
+    throw new Error('This looks like a scan or photo. Please upload the e-ticket PDF from your IRCTC email.');
   }
   const fail = (what: string): never => {
-    throw new Error(`Couldn't find the ${what} on this ticket. Upload the e-ticket PDF (ERS) from IRCTC or your booking app.`);
+    throw new Error(`We couldn't find the ${what} on this ticket. Please upload the e-ticket PDF from your IRCTC email.`);
   };
 
   const pnrNumber = text.match(/PNR:?\s[\s\S]*?\b(\d{10})\b/)?.[1] ?? fail('PNR');
@@ -78,7 +78,7 @@ export const parseETicket = (items: string[]): PNRData => {
       ? toDate(startDate, 1, '00:00:00')
       : fail('departure date');
 
-  const fare = text.match(/Ticket Fare\D*?([\d,]+(?:\.\d+)?)/)?.[1] ?? fail('ticket fare');
+  const fare = text.match(/Ticket Fare\D*?([\d,]+(?:\.\d+)?)/)?.[1] ?? fail('fare');
 
   // Each passenger row starts with "1.", "2.", ... and ends with booking and current status.
   const passengerLines = lines.slice(
@@ -128,7 +128,7 @@ export const readETicketPdf = async (file: File): Promise<PNRData> => {
   try {
     doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
   } catch {
-    throw new Error("Couldn't open this file. Upload the e-ticket PDF.");
+    throw new Error("We couldn't open this file. Please upload a PDF.");
   }
   const { items } = await (await doc.getPage(1)).getTextContent();
   return parseETicket(items.map(item => ('str' in item ? item.str : '')));
