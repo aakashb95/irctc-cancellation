@@ -1,11 +1,12 @@
 "use client"
-import { TrainArt } from "@/components/TrainArt";
+import { TrainArt, TrainParade } from "@/components/TrainArt";
 import { PNRData, readETicketPdf } from "@/utils/eTicket";
 import { fetchPnrStatus } from "@/utils/pnrStatus";
 import { downloadReminder, googleCalendarUrl, Reminder } from "@/utils/calendar";
+import { istDay, istWhen } from "@/utils/ist";
 import { calculatePaymentCharges, calculateRefundAmount, PaymentMethod, paymentMethods } from "@/utils/paymentCalculations";
-import { format, formatDistanceStrict, subMinutes } from 'date-fns';
-import { AlertCircle, ArrowRight, CalendarPlus, Clock, FileText, Loader2, RotateCcw } from "lucide-react";
+import { differenceInMinutes, subMinutes } from 'date-fns';
+import { AlertCircle, ArrowRight, CalendarPlus, ChevronDown, FileText, Loader2, RotateCcw } from "lucide-react";
 import React, { useEffect, useMemo, useState } from 'react';
 
 const CLASS_NAMES: Record<string, string> = {
@@ -28,7 +29,7 @@ interface Slab {
 const rupees = (amount: number) =>
   amount.toLocaleString('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: amount % 1 ? 2 : 0 });
 
-const when = (date: Date) => format(date, 'EEE d MMM, h:mm\u00a0a');
+const when = istWhen;
 
 const NON_AC = new Set(['SL', '2S']);
 // AC classes pay 5% GST on top of the cancellation fee.
@@ -46,6 +47,26 @@ const hasStrictRules = (ticket: PNRData) =>
   /VANDE ?BHARAT (SL|SLP|SLEEPER)|\bVB SL|AMRIT ?BHARAT/i.test(ticket.trainName);
 
 type Rule = 'waitlist' | 'strict' | 'standard';
+
+const isCancelled = (p: PNRData['passengerList'][number]) => /^CAN/i.test(statusOf(p));
+
+// Tickets the refund timeline doesn't cover get a plain message instead.
+const getNotice = (ticket: PNRData): { title: string; body: string } | null => {
+  if (ticket.trainCancelled) {
+    return { title: 'This train is cancelled', body: 'You get the full fare back automatically. You don\'t need to do anything.' };
+  }
+  const cancelled = ticket.passengerList.filter(isCancelled).length;
+  if (cancelled === ticket.passengerList.length) {
+    return { title: 'This ticket is already cancelled', body: 'Check the IRCTC app to see your refund.' };
+  }
+  if (cancelled > 0) {
+    return { title: 'Part of this ticket is already cancelled', body: 'We can\'t work out refunds for part-cancelled tickets yet. The IRCTC app shows the amount when you cancel.' };
+  }
+  if (ticket.tatkal && !isWaitlisted(ticket)) {
+    return { title: 'Confirmed Tatkal tickets get no refund', body: 'Indian Railways keeps the whole fare if you cancel. If the train is cancelled or very late, file a TDR in the IRCTC app.' };
+  }
+  return null;
+};
 
 const getRule = (ticket: PNRData): Rule =>
   isWaitlisted(ticket) ? 'waitlist' : hasStrictRules(ticket) ? 'strict' : 'standard';
@@ -83,27 +104,14 @@ const getSlabs = (ticket: PNRData, paymentMethod: PaymentMethod): Slab[] => {
 };
 
 const RULE_NOTES: Record<Rule, string> = {
-  waitlist: "Someone on this ticket is RAC or on the waiting list, so you only pay ₹60 per person if you cancel the whole ticket. If it's still on the waiting list when the chart is made, it's cancelled and refunded for you.",
-  strict: 'Vande Bharat Sleeper and Amrit Bharat trains cost more to cancel: a quarter of the fare at first, then half.',
-  standard: "These are Indian Railways' cancellation charges for confirmed tickets.",
+  waitlist: 'RAC and waiting list tickets only lose ₹60 per person.',
+  strict: 'Vande Bharat Sleeper and Amrit Bharat tickets lose a quarter of the fare, then half.',
+  standard: "Based on Indian Railways' rules for confirmed tickets.",
 };
-
-// "CNF B4 57" -> "Confirmed B4 57", "GNWL 21" -> "Waitlist 21"
-const statusLabel = (status: string) =>
-  status
-    .replace(/^CNF\b\s*\/?/i, 'Confirmed ')
-    .replace(/^[A-Z]*WL\s*\/?\s*(\d+)/i, 'Waiting list $1')
-    .replace(/\//g, ' ')
-    .trim();
-
-const statusColor = (status: string) =>
-  /^CNF/i.test(status) ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-    : /^RAC/i.test(status) ? 'bg-amber-50 text-amber-700 ring-amber-200'
-      : 'bg-rose-50 text-rose-700 ring-rose-200';
 
 const IRCTCCancellationCalculator: React.FC = () => {
   const [ticket, setTicket] = useState<PNRData | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ message: string; source: 'pnr' | 'pdf' } | null>(null);
   const [loading, setLoading] = useState<'pnr' | 'pdf' | null>(null);
   const isLoading = loading !== null;
   const [isDragging, setIsDragging] = useState(false);
@@ -122,7 +130,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
     try {
       setTicket(await read());
     } catch (error) {
-      setError(error instanceof Error ? error.message : "We couldn't read this ticket.");
+      setError({ message: error instanceof Error ? error.message : "We couldn't read this ticket.", source });
     } finally {
       setLoading(null);
     }
@@ -132,266 +140,226 @@ const IRCTCCancellationCalculator: React.FC = () => {
     if (file) load('pdf', () => readETicketPdf(file));
   };
 
+  useEffect(() => {
+    if (ticket) return;
+    const over = (e: DragEvent) => { e.preventDefault(); setIsDragging(true); };
+    const leave = (e: DragEvent) => { if (!e.relatedTarget) setIsDragging(false); };
+    const drop = (e: DragEvent) => { e.preventDefault(); setIsDragging(false); readTicket(e.dataTransfer?.files[0]); };
+    window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('drop', drop);
+    return () => {
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('drop', drop);
+    };
+  });
+
   const slabs = useMemo(() => ticket ? getSlabs(ticket, paymentMethod) : [], [ticket, paymentMethod]);
   const current = slabs.find(slab => now < slab.endsAt);
   const next = current && slabs[slabs.indexOf(current) + 1];
 
+  const pdfInput = (
+    <input
+      type="file"
+      accept="application/pdf"
+      className="sr-only"
+      disabled={isLoading}
+      onChange={(e) => { readTicket(e.target.files?.[0]); e.target.value = ''; }}
+    />
+  );
+
+  // A failed PNR lookup (wrong PNR, or ConfirmTkt down or blocking us) offers the PDF right away.
   const errorAlert = error && (
-    <div className="flex gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-      <p>{error}</p>
+    <div className="rounded-xl bg-rose-50 p-4 text-sm text-rose-800">
+      <p className="flex items-start gap-2">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+        {error.message}
+      </p>
+      {error.source === 'pnr' && (
+        <label className="mt-3 flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg bg-white font-medium text-stone-900 ring-1 ring-inset ring-rose-200 hover:bg-rose-100/40">
+          <FileText className="h-4 w-4" />
+          Upload e-ticket PDF instead
+          {pdfInput}
+        </label>
+      )}
     </div>
   );
 
   if (!ticket) {
     return (
-      <div className="mx-auto max-w-lg space-y-4">
+      <div className="mx-auto max-w-md space-y-5">
+        {isDragging && (
+          <div className="pointer-events-none fixed inset-4 z-50 flex items-center justify-center rounded-3xl border-2 border-dashed border-stone-400 bg-stone-50/90 text-lg font-medium text-stone-700">
+            Drop your e-ticket PDF
+          </div>
+        )}
+        <div className="pb-3 text-center">
+          <div className="-mx-4 overflow-hidden sm:mx-0"><TrainParade /></div>
+          <h2 className="mt-8 text-balance text-3xl font-semibold tracking-tight text-stone-900 sm:text-4xl">
+            Cancelling a train ticket shouldn&apos;t need maths.
+          </h2>
+          <p className="mt-3 text-stone-500">Enter your PNR. We&apos;ll tell you what you get back, and by when.</p>
+        </div>
         <form
           onSubmit={(e) => { e.preventDefault(); load('pnr', () => fetchPnrStatus(pnr)); }}
-          className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200"
+          className="flex gap-2"
         >
-          <label htmlFor="pnr" className="text-sm font-medium text-slate-700">PNR number</label>
-          <div className="mt-2 flex gap-2">
-            <input
-              id="pnr"
-              inputMode="numeric"
-              autoComplete="off"
-              placeholder="10 digits"
-              value={pnr}
-              onChange={(e) => setPnr(e.target.value.replace(/\D/g, '').slice(0, 10))}
-              className="h-12 min-w-0 flex-1 rounded-xl border border-slate-200 px-4 text-lg tracking-widest text-slate-900 placeholder:text-base placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-            />
-            <button
-              type="submit"
-              disabled={pnr.length !== 10 || isLoading}
-              className="flex h-12 items-center gap-2 rounded-xl bg-indigo-600 px-5 font-semibold text-white transition-colors hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500"
-            >
-              {loading === 'pnr' && <Loader2 className="h-4 w-4 animate-spin" />}
-              Check
-            </button>
-          </div>
+          <input
+            aria-label="PNR number"
+            inputMode="numeric"
+            autoComplete="off"
+            placeholder="Enter your 10-digit PNR"
+            value={pnr}
+            onChange={(e) => setPnr(e.target.value.replace(/\D/g, '').slice(0, 10))}
+            className="h-12 min-w-0 flex-1 rounded-xl bg-white px-4 text-lg tracking-wider text-stone-900 shadow-sm ring-1 ring-black/10 placeholder:text-base placeholder:tracking-normal placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-stone-900"
+          />
+          <button
+            type="submit"
+            disabled={pnr.length !== 10 || isLoading}
+            className="flex h-12 items-center gap-2 rounded-xl bg-stone-900 px-5 font-medium text-white transition-colors hover:bg-stone-800 disabled:bg-stone-200 disabled:text-stone-500"
+          >
+            {loading === 'pnr' && <Loader2 className="h-4 w-4 animate-spin" />}
+            Check
+          </button>
         </form>
 
         {errorAlert}
 
-        <div className="flex items-center gap-3 text-xs text-slate-400">
-          <span className="h-px flex-1 bg-slate-200" />or<span className="h-px flex-1 bg-slate-200" />
-        </div>
-
-        <label
-          onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => { e.preventDefault(); setIsDragging(false); readTicket(e.dataTransfer.files[0]); }}
-          className={`flex cursor-pointer items-center gap-4 rounded-2xl border-2 border-dashed bg-white px-5 py-4 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 ${isDragging ? 'border-indigo-500 bg-indigo-50' : 'border-slate-300'}`}
-        >
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-indigo-600">
-            {loading === 'pdf' ? <Loader2 className="h-5 w-5 animate-spin" /> : <FileText className="h-5 w-5" />}
-          </span>
-          <span className="min-w-0">
-            <span className="block font-medium text-slate-900">Upload your e-ticket PDF</span>
-            <span className="block text-xs text-slate-500">The PDF that IRCTC emails you. It stays on your phone.</span>
-          </span>
-          <input
-            type="file"
-            accept="application/pdf"
-            className="sr-only"
-            disabled={isLoading}
-            onChange={(e) => { readTicket(e.target.files?.[0]); e.target.value = ''; }}
-          />
-        </label>
+        {error?.source !== 'pnr' && (
+          <label
+            className={`flex cursor-pointer items-center justify-center gap-2 text-sm text-stone-500 transition-colors hover:text-stone-900 ${isDragging ? 'text-stone-900' : ''}`}
+          >
+            {loading === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
+            <span className="underline decoration-stone-300 underline-offset-4">{loading === 'pdf' ? 'Reading your ticket…' : 'or upload your e-ticket PDF'}</span>
+            {pdfInput}
+          </label>
+        )}
       </div>
     );
   }
 
   const departed = !current;
+  const notice = getNotice(ticket) ?? (departed
+    ? { title: 'This train has left', body: 'You can only ask for a refund with a TDR in the IRCTC app.' }
+    : null);
+  // A reminder only helps when there's time for its alert, two hours before the deadline.
+  const canRemind = Boolean(current && next && differenceInMinutes(current.endsAt, now) > 150);
+  const paymentFee = calculatePaymentCharges(ticket.bookingFare, paymentMethod);
   const reminder: Reminder | null = current && next ? {
     title: `Cancel train ${ticket.trainNumber} to get ${rupees(current.refund)} back`,
-    details: `PNR ${ticket.pnrNumber}, ${ticket.from.code} to ${ticket.to.code} on ${format(ticket.departure, 'd MMM')}. `
-      + `Cancel on IRCTC by ${format(current.endsAt, 'd MMM, h:mm a')}. After that, you get ${rupees(next.refund)}.`,
+    details: `PNR ${ticket.pnrNumber}, ${ticket.from.code} to ${ticket.to.code} on ${istDay(ticket.departure)}. `
+      + `Cancel on IRCTC by ${when(current.endsAt)}. After that, you get ${rupees(next.refund)}.`,
     deadline: current.endsAt,
     uid: `${ticket.pnrNumber}-${current.endsAt.getTime()}`,
   } : null;
-  const paymentFee = calculatePaymentCharges(ticket.bookingFare, paymentMethod);
-
-  const checkAnother = (visibility: string) => (
-    <button
-      onClick={() => { setTicket(null); setError(null); setPnr(''); }}
-      className={`${visibility} w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-medium text-indigo-600 hover:bg-indigo-50`}
-    >
-      <RotateCcw className="h-4 w-4" />
-      Check another ticket
-    </button>
-  );
+  const passengers = ticket.passengerList.length;
 
   return (
-    <div className="mx-auto grid max-w-2xl gap-4 lg:max-w-none lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)] lg:items-start lg:gap-6">
-      <div className="space-y-4 lg:sticky lg:top-6">
-      {/* Ticket */}
-      <section className="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-slate-200">
+    <div className="mx-auto max-w-md space-y-4">
+      <section className="overflow-hidden rounded-3xl bg-white shadow-sm ring-1 ring-black/5">
         <TrainArt trainName={ticket.trainName} />
-        <div className="flex items-start justify-between gap-3 px-5 pt-5">
-          <div className="min-w-0">
-            <p className="truncate font-semibold text-slate-900">{ticket.trainName}</p>
-            <p className="text-sm text-slate-500">{ticket.trainNumber} · PNR {ticket.pnrNumber}</p>
-          </div>
-          <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">
-            {CLASS_NAMES[ticket.journeyClass] ?? ticket.journeyClass}
-          </span>
+
+        <div className="px-6 pt-5 text-center">
+          <p className="flex items-center justify-center gap-2 font-semibold text-stone-900">
+            {ticket.from.code} <ArrowRight className="h-4 w-4 text-stone-400" /> {ticket.to.code}
+          </p>
+          <p className="mt-0.5 text-sm text-stone-500">
+            {ticket.departureTimeUnknown ? istDay(ticket.departure) : when(ticket.departure)}
+            {' · '}{CLASS_NAMES[ticket.journeyClass] ?? ticket.journeyClass}
+            {' · '}{passengers} {passengers === 1 ? 'person' : 'people'}
+            {isWaitlisted(ticket) && ' · RAC / waiting list'}
+          </p>
         </div>
 
-        <div className="flex items-center gap-3 px-5 py-5">
-          <div className="min-w-0 flex-1">
-            <p className="text-2xl font-bold tracking-tight text-slate-900">{ticket.from.code}</p>
-            <p className="truncate text-xs text-slate-500">{ticket.from.name}</p>
-          </div>
-          <ArrowRight className="h-5 w-5 shrink-0 text-slate-400" />
-          <div className="min-w-0 flex-1 text-right">
-            <p className="text-2xl font-bold tracking-tight text-slate-900">{ticket.to.code}</p>
-            <p className="truncate text-xs text-slate-500">{ticket.to.name}</p>
-          </div>
-        </div>
+        <div className="px-6 pb-6 pt-8 text-center">
+          {notice || !current ? (
+            <>
+              <p className="text-lg font-semibold text-stone-900">{notice?.title}</p>
+              <p className="mt-1 text-sm text-stone-500">{notice?.body}</p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm text-stone-500">Cancel now and get back</p>
+              <p className={`mt-1 text-5xl font-semibold tracking-tight tabular-nums ${current.refund > 0 ? 'text-stone-900' : 'text-rose-700'}`}>
+                {rupees(current.refund)}
+              </p>
+              <p className="mt-2 text-sm tabular-nums text-stone-400">of {rupees(ticket.bookingFare)}</p>
 
-        <div className="grid grid-cols-2 gap-4 border-t border-dashed border-slate-200 px-5 py-4 text-sm">
-          <div>
-            <p className="text-xs text-slate-500">Departs</p>
-            <p className="font-medium text-slate-900">
-              {ticket.departureTimeUnknown
-                ? format(ticket.departure, 'EEE, d MMM yyyy')
-                : format(ticket.departure, 'EEE, d MMM · h:mm\u00a0a')}
-            </p>
-            {ticket.departureTimeUnknown && <p className="text-xs text-amber-700">Time not on ticket</p>}
-          </div>
-          <div className="text-right">
-            <p className="text-xs text-slate-500">Fare</p>
-            <p className="font-medium text-slate-900">{rupees(ticket.bookingFare)}</p>
-          </div>
-        </div>
-
-        <ul className="space-y-2 border-t border-slate-100 bg-slate-50/60 px-5 py-4">
-          {ticket.passengerList.map((passenger) => (
-            <li key={passenger.passengerSerialNumber} className="flex items-center justify-between gap-2 text-sm">
-              <span className="text-slate-600">Passenger {passenger.passengerSerialNumber}</span>
-              <span className={`rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${statusColor(statusOf(passenger))}`}>
-                {statusLabel(statusOf(passenger))}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      {checkAnother('hidden lg:flex')}
-      </div>
-
-      <div className="space-y-4">
-      {/* Refund now */}
-      <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-        {departed ? (
-          <>
-            <p className="font-semibold text-slate-900">This train has left</p>
-            <p className="mt-1 text-sm text-slate-600">You can&apos;t cancel it online any more. To ask for a refund, file a TDR in the IRCTC app.</p>
-          </>
-        ) : (
-          <>
-            <p className="text-sm font-medium text-slate-500">Cancel now and you&apos;ll get</p>
-            <p className={`mt-1 text-4xl font-bold tracking-tight ${current.refund > 0 ? 'text-emerald-600' : 'text-rose-600'}`}>
-              {rupees(current.refund)}
-            </p>
-            <dl className="mt-4 space-y-1.5 text-sm">
-              <div className="flex justify-between"><dt className="text-slate-600">Fare</dt><dd className="text-slate-900">{rupees(ticket.bookingFare)}</dd></div>
-              <div className="flex justify-between"><dt className="text-slate-600">Cancellation charge</dt><dd className="text-slate-900">−{rupees(current.charge)}</dd></div>
-              {paymentFee > 0 && (
-                <div className="flex justify-between"><dt className="text-slate-600">{paymentMethod.name} charges</dt><dd className="text-slate-900">−{rupees(paymentFee)}</dd></div>
-              )}
-            </dl>
-            {next ? (
-              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4">
-                <div className="flex items-start gap-3">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-700">
-                    <Clock className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium uppercase tracking-wide text-amber-800">Cancel by</p>
-                    <p className="font-semibold text-slate-900">{format(current.endsAt, 'EEE d MMM · h:mm\u00a0a')}</p>
-                    <p className="mt-0.5 text-sm text-slate-600">
-                      {formatDistanceStrict(current.endsAt, now)} left. After that, {next.refund > 0 ? `you get ${rupees(next.refund)}` : 'you get nothing'}.
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-3 flex gap-2">
+              {next ? (
+                <>
+                  <p className="mt-6 text-sm text-stone-600">
+                    Drops to <span className="font-medium tabular-nums text-stone-900">{rupees(next.refund)}</span> after {when(current.endsAt)}
+                  </p>
+                  {canRemind && reminder && <>
                   <button
-                    onClick={() => downloadReminder(reminder!)}
-                    className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-slate-900 text-sm font-medium text-white hover:bg-slate-800"
+                    onClick={() => downloadReminder(reminder)}
+                    className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-stone-900 text-sm font-medium text-white transition-colors hover:bg-stone-800"
                   >
                     <CalendarPlus className="h-4 w-4" />
-                    Add reminder
+                    Remind me
                   </button>
                   <a
-                    href={googleCalendarUrl(reminder!)}
+                    href={googleCalendarUrl(reminder)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex h-9 flex-1 items-center justify-center rounded-lg border border-slate-300 bg-white text-sm font-medium text-slate-700 hover:bg-slate-50"
+                    className="mt-3 inline-block text-xs text-stone-500 underline decoration-stone-300 underline-offset-4 hover:text-stone-900"
                   >
-                    Google Calendar
+                    Use Google Calendar instead
                   </a>
-                </div>
-              </div>
-            ) : (
-              <p className="mt-4 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">It&apos;s too late to get money back on this ticket.</p>
-            )}
-          </>
-        )}
-        <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <span className="text-sm text-slate-600">You paid with</span>
-          <select
-            value={paymentMethod.name}
-            onChange={(e) => setPaymentMethod(paymentMethods.find(m => m.name === e.target.value) ?? paymentMethods[0])}
-            className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            {paymentMethods.map((method) => <option key={method.name}>{method.name}</option>)}
-          </select>
+                  </>}
+                </>
+              ) : (
+                <p className="mt-6 text-sm text-stone-600">It&apos;s too late to get money back.</p>
+              )}
+            </>
+          )}
         </div>
+
+        {!notice && <details className="group border-t border-stone-100">
+          <summary className="flex cursor-pointer list-none items-center justify-center gap-1 py-4 text-sm text-stone-500 hover:text-stone-900 [&::-webkit-details-marker]:hidden">
+            See all charges
+            <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
+          </summary>
+          <div className="space-y-5 px-6 pb-6 text-sm">
+            <ul className="space-y-3">
+              {slabs.map((slab, index) => {
+                const isPast = now >= slab.endsAt;
+                return (
+                  <li key={slab.label} className={`flex items-baseline justify-between gap-4 ${isPast ? 'text-stone-400' : slab === current ? 'font-medium text-stone-900' : 'text-stone-600'}`}>
+                    <span>{index === slabs.length - 1 ? slab.label : `Until ${when(slab.endsAt)}`}</span>
+                    <span className="shrink-0 tabular-nums">{rupees(slab.refund)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex items-center justify-between border-t border-stone-100 pt-4 text-stone-600">
+              <label htmlFor="payment">Paid with</label>
+              <select
+                id="payment"
+                value={paymentMethod.name}
+                onChange={(e) => setPaymentMethod(paymentMethods.find(m => m.name === e.target.value) ?? paymentMethods[0])}
+                className="rounded-md bg-stone-100 py-1 pl-2.5 pr-2 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-400"
+              >
+                {paymentMethods.map((method) => <option key={method.name}>{method.name}</option>)}
+              </select>
+            </div>
+            <p className="text-xs leading-relaxed text-stone-400">
+              {RULE_NOTES[getRule(ticket)]}
+              {NON_AC.has(ticket.journeyClass) ? '' : ' AC tickets pay 5% GST on the charge.'}
+              {paymentFee > 0 ? ` ${paymentMethod.name} charges of ${rupees(paymentFee)} aren't refunded.` : ''}
+            </p>
+          </div>
+        </details>}
       </section>
 
-      {/* Timeline */}
-      <section className="rounded-2xl bg-white p-5 shadow-sm ring-1 ring-slate-200">
-        <h2 className="font-semibold text-slate-900">If you cancel later</h2>
-        <ol className="mt-4">
-          {slabs.map((slab, index) => {
-            const isPast = now >= slab.endsAt;
-            const isCurrent = slab === current;
-            return (
-              <li key={slab.label} className="relative flex gap-4 pb-5 last:pb-0">
-                {index < slabs.length - 1 && <span className="absolute left-[7px] top-5 h-full w-px bg-slate-200" />}
-                <span className={`relative mt-1 h-[15px] w-[15px] shrink-0 rounded-full border-2 ${isCurrent ? 'border-emerald-500 bg-emerald-500 ring-4 ring-emerald-100' : isPast ? 'border-slate-300 bg-slate-200' : 'border-slate-300 bg-white'}`} />
-                <div className={`flex min-w-0 flex-1 items-start justify-between gap-3 ${isPast ? 'opacity-50' : ''}`}>
-                  <div className="min-w-0">
-                    <p className="flex items-center gap-2 text-sm font-medium text-slate-900">
-                      {slab.label}
-                    </p>
-                    <p className="flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
-                      {isCurrent && <span className="rounded-full bg-emerald-100 px-1.5 py-px text-[11px] font-semibold text-emerald-700">Now</span>}
-                      {isPast ? 'Over' : index === slabs.length - 1 ? `From ${when(slabs[index - 1].endsAt)}` : `Until ${when(slab.endsAt)}`}
-                    </p>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <p className={`text-sm font-semibold ${isPast ? 'text-slate-500 line-through' : 'text-slate-900'}`}>
-                      {rupees(slab.refund)}
-                    </p>
-                    {slab.refund > 0 && <p className="text-xs text-slate-500">{rupees(slab.charge)} charge</p>}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-        <p className="mt-5 border-t border-slate-100 pt-4 text-xs leading-relaxed text-slate-500">
-          {RULE_NOTES[getRule(ticket)]}
-          {NON_AC.has(ticket.journeyClass) ? '' : ' AC tickets also pay 5% GST on the charge.'}
-          {' '}You don&apos;t get IRCTC&apos;s convenience fee back.
-        </p>
-      </section>
-      {checkAnother('flex lg:hidden')}
-      </div>
+      <button
+        onClick={() => { setTicket(null); setError(null); setPnr(''); }}
+        className="mx-auto flex items-center gap-2 py-2 text-sm text-stone-500 hover:text-stone-900"
+      >
+        <RotateCcw className="h-4 w-4" />
+        Check another ticket
+      </button>
     </div>
   );
 };

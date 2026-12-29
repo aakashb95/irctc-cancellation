@@ -1,3 +1,6 @@
+"use client"
+import { useState } from 'react';
+
 // Side view of the train in its livery, picked from the name printed on the ticket
 // ("NDLS SHTBDI", "INDB VANDEBHARAT", "MMCT TEJAS RAJ"). Inline SVG, so it costs no request.
 // Colours are sampled from photos of each rake on Wikimedia Commons.
@@ -114,11 +117,11 @@ const Pantograph = ({ x }: { x: number }) => (
 );
 
 // Colours and shapes from photos of each class on Wikimedia Commons.
-const EngineArt = ({ engine, livery }: { engine: Engine; livery: Livery }) => {
+const EngineArt = ({ engine, livery, x = 268 }: { engine: Engine; livery: Livery; x?: number }) => {
   switch (engine) {
     case 'vande': // streamlined driving car
       return (
-        <g transform="translate(268 0)">
+        <g transform={`translate(${x} 0)`}>
           <path d="M0 18h52c18 0 34 14 38 32l2 8H0z" fill={livery.upper} stroke="#0f172a" strokeOpacity="0.15" />
           <path d="M0 18h52c6 0 12 2 17 5H0z" fill={livery.roof} />
           <path d="M58 24c12 3 22 12 26 24H60z" fill={WINDOW_GLASS} opacity="0.9" />
@@ -129,7 +132,7 @@ const EngineArt = ({ engine, livery }: { engine: Engine; livery: Livery }) => {
       );
     case 'wap7': // off-white body, single red band, dark skirt, sloped cab nose, Co-Co
       return (
-        <g transform="translate(268 0)">
+        <g transform={`translate(${x} 0)`}>
           <Pantograph x={20} />
           <path d="M0 18h70l10 5 6 11v18H0z" fill="#edebe3" stroke="#0f172a" strokeOpacity="0.2" />
           <path d="M0 18h70l4 2H0z" fill="#7d8284" />
@@ -142,7 +145,7 @@ const EngineArt = ({ engine, livery }: { engine: Engine; livery: Livery }) => {
       );
     case 'wap4': // crimson body, yellow band, black skirt, sloped cab front, Co-Co
       return (
-        <g transform="translate(268 0)">
+        <g transform={`translate(${x} 0)`}>
           <Pantograph x={16} />
           <path d="M0 18h72l8 4 5 12v18H0z" fill="#c8102e" stroke="#0f172a" strokeOpacity="0.2" />
           <path d="M0 18h72l4 2H0z" fill="#b8bcc0" />
@@ -155,7 +158,7 @@ const EngineArt = ({ engine, livery }: { engine: Engine; livery: Livery }) => {
       );
     case 'wag9': // green goods engine with yellow band, grey roof, sloped nose, Co-Co
       return (
-        <g transform="translate(268 0)">
+        <g transform={`translate(${x} 0)`}>
           <Pantograph x={22} />
           <path d="M0 18h70l10 5 6 11v18H0z" fill="#2f8a52" stroke="#0f172a" strokeOpacity="0.2" />
           <path d="M0 18h70l4 2H0z" fill="#b9c2c3" />
@@ -169,19 +172,153 @@ const EngineArt = ({ engine, livery }: { engine: Engine; livery: Livery }) => {
   }
 };
 
+const Train = ({ livery }: { livery: Livery }) => (
+  <>
+    <Patterns livery={livery} />
+    <Coach x={-44} livery={livery} />
+    <Coach x={60} livery={livery} />
+    <Coach x={164} livery={livery} />
+    <EngineArt engine={livery.engine} livery={livery} />
+  </>
+);
+
+const TRACK = <line x1="0" y1="67" x2="360" y2="67" stroke="#94a3b8" strokeWidth="2" />;
+
 export const TrainArt = ({ trainName }: { trainName: string }) => {
   const livery = getLivery(trainName);
   return (
     <div className={`overflow-hidden bg-gradient-to-r pt-3 ${livery.backdrop}`}>
       <p className="h-5 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-600">{livery.name}</p>
-      <svg viewBox="0 0 360 72" className="animate-train-in mt-1 block h-auto w-full" role="img" aria-label={`${livery.name} train`}>
-        <Patterns livery={livery} />
-        <line x1="0" y1="67" x2="360" y2="67" stroke="#94a3b8" strokeWidth="2" />
-        <Coach x={-44} livery={livery} />
-        <Coach x={60} livery={livery} />
-        <Coach x={164} livery={livery} />
-        <EngineArt engine={livery.engine} livery={livery} />
+      <svg viewBox="0 0 360 72" className="mt-1 block h-auto w-full" role="img" aria-label={`${livery.name} train`}>
+        {TRACK}
+        <g className="animate-train-in"><Train livery={livery} /></g>
       </svg>
     </div>
+  );
+};
+
+// Homepage: one short railway scene after another, picked at random. All inline SVG
+// with CSS transforms, so it downloads nothing and stays light on phones.
+const LIVERY_NAMES = ['HWH RAJDHANI', 'NDLS VANDEBHARAT', 'MMCT TEJAS', 'NDLS SHTBDI', 'SDAH DURONTO', 'PUNJAB MAIL', 'GARIB RATH', 'HUMSAFAR'];
+// Trains that need a run-around or bankers are hauled by an engine, so no Vande Bharat there.
+const HAULED = LIVERY_NAMES.filter((name) => getLivery(name).engine !== 'vande');
+
+type Scene = 'parade' | 'bankers' | 'terminus' | 'reversal';
+const SCENES: Scene[] = ['parade', 'bankers', 'terminus', 'reversal'];
+
+const pick = <T,>(items: T[], not?: T) => {
+  const options = items.filter((item) => item !== not);
+  return options[Math.floor(Math.random() * options.length)];
+};
+
+const CAPTIONS: Record<Exclude<Scene, 'parade'>, string> = {
+  bankers: 'Banker engines push trains up the ghat after Karjat',
+  terminus: 'Stopping short of the buffers at a terminus',
+  reversal: 'At a reversal, the engine runs around to the other end',
+};
+
+const Rail = ({ y, x1 = -60, x2 = 420, faint }: { y: number; x1?: number; x2?: number; faint?: boolean }) => (
+  <line x1={x1} y1={y} x2={x2} y2={y} stroke="#94a3b8" strokeWidth="2" opacity={faint ? 0.5 : 1} />
+);
+
+// Buffer stop at the end of the line: a post with two buffers facing the train.
+const BufferStop = ({ x }: { x: number }) => (
+  <g transform={`translate(${x} 0)`}>
+    <rect x="8" y="40" width="6" height="27" fill="#475569" />
+    <rect x="4" y="44" width="14" height="5" fill="#dc2626" />
+    <rect x="4" y="49" width="14" height="3" fill="#f8fafc" />
+    <rect x="0" y="45" width="8" height="2.5" rx="1" fill="#334155" />
+    <rect x="0" y="54" width="8" height="2.5" rx="1" fill="#334155" />
+    <rect x="-2" y="44" width="2" height="4.5" rx="0.5" fill="#64748b" />
+    <rect x="-2" y="53" width="2" height="4.5" rx="0.5" fill="#64748b" />
+  </g>
+);
+
+const SceneArt = ({ scene, livery, onDone }: { scene: Scene; livery: Livery; onDone: () => void }) => {
+  // Only the element that runs the whole scene reports its end.
+  const done = (e: React.AnimationEvent) => { if (e.target === e.currentTarget) onDone(); };
+  const coaches = (xs: number[]) => xs.map((x) => <Coach key={x} x={x} livery={livery} />);
+
+  switch (scene) {
+    case 'parade':
+      return (
+        <svg viewBox="0 0 360 96" className="block h-auto w-full" aria-hidden="true">
+          <g transform="translate(0 24)">
+            <Patterns livery={livery} />
+            <Rail y={67} />
+            <g className="scene-parade" onAnimationEnd={done}>
+              {coaches([-44, 60, 164])}
+              <EngineArt engine={livery.engine} livery={livery} />
+            </g>
+          </g>
+        </svg>
+      );
+    case 'bankers':
+      // Mumbai to Pune climbs the Bhor ghat; green WAG-9 bankers push from the back.
+      return (
+        <svg viewBox="0 0 360 96" className="block h-auto w-full" aria-hidden="true">
+          <g transform="translate(0 30) rotate(-4 180 67)">
+            <Patterns livery={livery} />
+            <Rail y={67} />
+            <g className="scene-bankers" onAnimationEnd={done}>
+              <EngineArt engine="wag9" livery={livery} x={-228} />
+              <EngineArt engine="wag9" livery={livery} x={-136} />
+              {coaches([-44, 60, 164])}
+              <EngineArt engine={livery.engine} livery={livery} />
+            </g>
+          </g>
+        </svg>
+      );
+    case 'terminus':
+      return (
+        <svg viewBox="0 0 360 96" className="block h-auto w-full" aria-hidden="true">
+          <g transform="translate(0 24)">
+            <Patterns livery={livery} />
+            <Rail y={67} x2={352} />
+            <BufferStop x={334} />
+            <g className="scene-terminus" onAnimationEnd={done}>
+              {coaches([-44, 60, 164])}
+              <EngineArt engine={livery.engine} livery={livery} />
+            </g>
+          </g>
+        </svg>
+      );
+    case 'reversal':
+      // Wider view so the engine has room to run round its two coaches on the loop line.
+      return (
+        <svg viewBox="-60 0 480 128" className="block h-auto w-full" aria-hidden="true">
+          <Patterns livery={livery} />
+          <g transform="translate(0 19)">
+            <Rail y={67} faint />
+            <g className="scene-reversal-engine">
+              <EngineArt engine={livery.engine} livery={livery} />
+            </g>
+          </g>
+          <line x1="296" y1="118" x2="370" y2="86" stroke="#94a3b8" strokeWidth="2" opacity="0.5" />
+          <line x1="-40" y1="86" x2="34" y2="118" stroke="#94a3b8" strokeWidth="2" opacity="0.5" />
+          <g transform="translate(0 51)">
+            <Rail y={67} />
+            <g className="scene-reversal-coaches" onAnimationEnd={done}>{coaches([60, 164])}</g>
+          </g>
+        </svg>
+      );
+  }
+};
+
+export const TrainParade = () => {
+  // The first scene is fixed so the server and browser render the same page.
+  const [show, setShow] = useState({ scene: 'parade' as Scene, name: LIVERY_NAMES[0], run: 0 });
+  const next = () => setShow(({ scene, name, run }) => {
+    const nextScene = pick(SCENES, scene);
+    return { scene: nextScene, name: pick(nextScene === 'parade' ? LIVERY_NAMES : HAULED, name), run: run + 1 };
+  });
+  const livery = getLivery(show.name);
+  return (
+    <figure>
+      <SceneArt key={show.run} scene={show.scene} livery={livery} onDone={next} />
+      <figcaption className="mt-2 h-4 text-center text-xs text-stone-400">
+        {show.scene === 'parade' ? livery.name : CAPTIONS[show.scene]}
+      </figcaption>
+    </figure>
   );
 };

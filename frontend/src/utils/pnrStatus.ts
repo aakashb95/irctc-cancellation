@@ -1,4 +1,4 @@
-import { parse } from 'date-fns';
+import { istDate } from './ist';
 import type { PNRData } from './eTicket';
 
 // ConfirmTkt's public PNR endpoint: free, needs no key, and allows calls from any site,
@@ -17,6 +17,8 @@ interface ConfirmTktPnr {
   ReservationUpto: string;
   ReservationUptoName: string;
   Class: string;
+  Quota: string | null; // "GN", "TQ" (Tatkal), "PT" (Premium Tatkal)
+  TrainCancelledFlag: boolean;
   BookingFare: string | null;
   TicketFare: string | null;
   PassengerStatus: { Number: number; BookingStatus: string; CurrentStatus: string }[] | null;
@@ -44,13 +46,19 @@ export const fetchPnrStatus = async (pnr: string): Promise<PNRData> => {
 
   return {
     pnrNumber: data.Pnr,
-    departure: parse(`${data.Doj} ${data.DepartureTime || '00:00'}`, 'dd-MM-yyyy HH:mm', new Date()),
+    departure: (() => {
+      const [day, month, year] = data.Doj.split('-').map(Number);
+      const [hour, minute] = (data.DepartureTime || '00:00').split(':').map(Number);
+      return istDate(year, month, day, hour, minute);
+    })(),
     departureTimeUnknown: !data.DepartureTime,
     trainNumber: data.TrainNo,
     trainName: data.TrainName,
     from: { code: data.BoardingPoint, name: data.BoardingStationName.toUpperCase() },
     to: { code: data.ReservationUpto, name: data.ReservationUptoName.toUpperCase() },
     journeyClass: data.Class,
+    tatkal: data.Quota === 'TQ' || data.Quota === 'PT',
+    trainCancelled: Boolean(data.TrainCancelledFlag),
     bookingFare: fare,
     passengerList: data.PassengerStatus.map((p) => ({
       passengerSerialNumber: p.Number,

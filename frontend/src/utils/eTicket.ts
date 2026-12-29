@@ -1,4 +1,4 @@
-import { parse } from 'date-fns';
+import { istDate, monthNumber } from './ist';
 
 export interface Station {
   code: string;
@@ -14,6 +14,8 @@ export interface PNRData {
   from: Station;
   to: Station;
   journeyClass: string;
+  tatkal: boolean;
+  trainCancelled: boolean;
   bookingFare: number;
   passengerList: {
     passengerSerialNumber: number;
@@ -39,8 +41,8 @@ const DATE = String.raw`(\d{1,2})[- ]([A-Za-z]{3})[- ](\d{4})`;
 
 const toDate = (match: RegExpMatchArray, offset: number, time: string): Date => {
   const [day, month, year] = match.slice(offset, offset + 3);
-  const normalized = `${day}-${month[0].toUpperCase()}${month.slice(1).toLowerCase()}-${year} ${time}`;
-  return parse(normalized, 'd-MMM-yyyy HH:mm:ss', new Date());
+  const [hour, minute, second = '0'] = time.split(':');
+  return istDate(Number(year), monthNumber(month), Number(day), Number(hour), Number(minute), Number(second));
 };
 
 const STATUS = /^(?:CNF|RAC|CAN|NOSB|[A-Z]{0,4}WL)(?![A-Z])/i;
@@ -108,6 +110,8 @@ export const parseETicket = (items: string[]): PNRData => {
     from: stations[stations.length - 2],
     to: stations[stations.length - 1],
     journeyClass,
+    tatkal: /TATKAL|\((TQ|PT)\)/i.test(header),
+    trainCancelled: false,
     bookingFare: Number(fare.replace(/,/g, '')),
     passengerList,
   };
