@@ -1,4 +1,5 @@
 "use client"
+import { useEffect, useState } from 'react';
 
 // Side view of the train in its livery, picked from the name printed on the ticket
 // ("NDLS SHTBDI", "INDB VANDEBHARAT", "MMCT TEJAS RAJ"). Inline SVG, so it costs no request.
@@ -6,7 +7,8 @@
 
 // WAP-7 hauls the premium fast trains, WAP-4 ordinary Mail/Express, and the green WAG-9
 // goods engine often pulls specials. Vande Bharat has driving cars instead of an engine.
-type Engine = 'wap7' | 'wap4' | 'wag9' | 'vande';
+// On the few lines without wires, the WDP-4D diesel hauls passenger trains.
+type Engine = 'wap7' | 'wap4' | 'wag9' | 'wdp4d' | 'vande';
 
 interface Livery {
   name: string;
@@ -111,8 +113,15 @@ const Coach = ({ x, livery }: { x: number; livery: Livery }) => (
   </g>
 );
 
+// Single-arm pantograph: insulators and base on the roof, a folded arm, and a flat
+// collector head with turned-down horns.
 const Pantograph = ({ x }: { x: number }) => (
-  <path d={`M${x} 16l9-8h11M${x + 9} 8l8 8`} stroke="#334155" strokeWidth="1.5" fill="none" />
+  <g transform={`translate(${x} 0)`} fill="none" stroke="#334155" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 18v-2M16 18v-2" stroke="#94a3b8" strokeWidth="2" />
+    <path d="M0 15.5h18" strokeWidth="1.2" />
+    <path d="M4 15.5L15 9.5 8 4" strokeWidth="1.1" />
+    <path d="M2 4h12M2 4l-1.5 1.5M14 4l1.5 1.5" strokeWidth="1.3" />
+  </g>
 );
 
 // Colours and shapes from photos of each class on Wikimedia Commons.
@@ -153,6 +162,23 @@ const EngineArt = ({ engine, livery, x = 268 }: { engine: Engine; livery: Livery
           {[10, 24, 38, 52].map((gx) => <rect key={gx} x={gx} y="25" width="9" height="6" rx="1" fill="#6b0a1a" opacity="0.6" />)}
           <rect x="0" y="49" width="87" height="9" fill="#2a2b2e" />
           <Wheels xs={[10, 20, 30, 54, 64, 74]} r={3.6} />
+        </g>
+      );
+    case 'wdp4d': // diesel: white cabs at both ends, steel-blue hood, orange band, Co-Co
+      return (
+        <g transform={`translate(${x} 0)`}>
+          <rect x="34" y="18.5" width="6" height="3.5" rx="1" fill="#3a3d3f" />
+          <path d="M10 22h56v27H10z" fill="#5b7c9b" />
+          {[16, 25, 46, 55].map((gx) => <rect key={gx} x={gx} y="25" width="7" height="8" rx="1" fill="#46637e" />)}
+          <path d="M0 20h10v29H0z" fill="#e6e4dd" />
+          <rect x="2" y="24" width="5" height="6" rx="1" fill={WINDOW_GLASS} opacity="0.85" />
+          <path d="M66 17h13l6 6 3 9v17H66z" fill="#e6e4dd" />
+          <path d="M79 19l5 5 2 7H78z" fill={WINDOW_GLASS} opacity="0.9" />
+          <rect x="68" y="21" width="7" height="7" rx="1" fill={WINDOW_GLASS} opacity="0.85" />
+          <rect x="0" y="36" width="88" height="3.5" fill="#e0602c" />
+          <rect x="0" y="39.5" width="88" height="1.2" fill="#f8fafc" />
+          <rect x="0" y="49" width="88" height="9" fill="#2f3236" />
+          <Wheels xs={[10, 20, 30, 58, 68, 78]} r={3.6} />
         </g>
       );
     case 'wag9': // green goods engine with yellow band, grey roof, sloped nose, Co-Co
@@ -196,27 +222,35 @@ export const TrainArt = ({ trainName }: { trainName: string }) => {
   );
 };
 
-// Homepage: one short Rajdhani, fully in view, that eases in once and stays put.
-const HOME_LIVERY = getLivery('HWH RAJDHANI');
+// Homepage: one short train, fully in view, that eases in once and stays put. Each visit
+// picks a real pairing: a Rajdhani behind a WAP-7, or a Mail/Express behind a WAP-4 or,
+// off the wires, a WDP-4D diesel.
+const HOME_TRAINS: [string, Engine][] = [['HWH RAJDHANI', 'wap7'], ['PUNJAB MAIL', 'wap4'], ['PUNJAB MAIL', 'wdp4d']];
 
-export const HomeTrain = () => (
-  <svg viewBox="0 0 360 72" className="mx-auto block h-auto w-full max-w-sm" aria-hidden="true">
-    <defs>
-      <linearGradient id="home-rail">
-        <stop offset="0" stopColor="#94a3b8" stopOpacity="0" />
-        <stop offset="0.2" stopColor="#94a3b8" />
-        <stop offset="0.8" stopColor="#94a3b8" />
-        <stop offset="1" stopColor="#94a3b8" stopOpacity="0" />
-      </linearGradient>
-    </defs>
-    <rect x="0" y="66" width="360" height="2" fill="url(#home-rail)" />
-    <Patterns livery={HOME_LIVERY} />
-    <g transform="translate(-28 0)">
-      <g className="animate-train-in">
-        <Coach x={60} livery={HOME_LIVERY} />
-        <Coach x={164} livery={HOME_LIVERY} />
-        <EngineArt engine={HOME_LIVERY.engine} livery={HOME_LIVERY} />
+export const HomeTrain = () => {
+  // The server renders the first pairing; the browser picks one before the train fades in.
+  const [[name, engine], setTrain] = useState(HOME_TRAINS[0]);
+  useEffect(() => setTrain(HOME_TRAINS[Math.floor(Math.random() * HOME_TRAINS.length)]), []);
+  const livery = getLivery(name);
+  return (
+    <svg viewBox="0 0 360 72" className="mx-auto block h-auto w-full max-w-sm" aria-hidden="true">
+      <defs>
+        <linearGradient id="home-rail">
+          <stop offset="0" stopColor="#94a3b8" stopOpacity="0" />
+          <stop offset="0.2" stopColor="#94a3b8" />
+          <stop offset="0.8" stopColor="#94a3b8" />
+          <stop offset="1" stopColor="#94a3b8" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="66" width="360" height="2" fill="url(#home-rail)" />
+      <Patterns livery={livery} />
+      <g transform="translate(-28 0)">
+        <g className="animate-train-in">
+          <Coach x={60} livery={livery} />
+          <Coach x={164} livery={livery} />
+          <EngineArt engine={engine} livery={livery} />
+        </g>
       </g>
-    </g>
-  </svg>
-);
+    </svg>
+  );
+};
