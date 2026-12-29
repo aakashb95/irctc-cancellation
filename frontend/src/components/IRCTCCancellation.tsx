@@ -1,5 +1,5 @@
 "use client"
-import { TrainArt, TrainParade } from "@/components/TrainArt";
+import { HomeTrain, TrainArt } from "@/components/TrainArt";
 import { PNRData, readETicketPdf } from "@/utils/eTicket";
 import { fetchPnrStatus } from "@/utils/pnrStatus";
 import { downloadReminder, googleCalendarUrl, Reminder } from "@/utils/calendar";
@@ -195,11 +195,11 @@ const IRCTCCancellationCalculator: React.FC = () => {
           </div>
         )}
         <div className="pb-3 text-center">
-          <div className="-mx-4 overflow-hidden sm:mx-0"><TrainParade /></div>
+          <HomeTrain />
           <h2 className="mt-8 text-balance text-3xl font-semibold tracking-tight text-stone-900 sm:text-4xl">
             Cancelling a train ticket shouldn&apos;t need maths.
           </h2>
-          <p className="mt-3 text-stone-500">Enter your PNR. We&apos;ll tell you what you get back, and by when.</p>
+          <p className="mt-3 text-balance text-stone-500">Enter your PNR. We&apos;ll tell you what you get back, and by when.</p>
         </div>
         <form
           onSubmit={(e) => { e.preventDefault(); load('pnr', () => fetchPnrStatus(pnr)); }}
