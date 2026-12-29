@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { expectRefundNow, expectStages, freezeTime, lookUpPnr, ticketPdf, uploadFile, uploadHtmlAsPdf, uploadTicket } from './fixtures';
+import { expectBreakdown, expectRefundNow, expectStages, freezeTime, lookUpPnr, ticketPdf, uploadFile, uploadHtmlAsPdf, uploadTicket } from './fixtures';
 
 // Expected amounts are worked out by hand from the Indian Railways refund rules:
 // confirmed tickets pay a flat charge per person (1A/EC ₹240, 2A ₹200, 3A/CC/3E ₹180,
@@ -23,6 +23,34 @@ test.describe('confirmed ticket', () => {
     await expect(page.getByText('Drops to ₹5,671.38 after Fri 8 Jan, 4:55 PM')).toBeVisible();
     // 50%: 3,845 + GST = 4,037.25; 7,690 − 4,037.25 = 3,652.75. Last 4 hours: nothing.
     await expectStages(page, ['₹7,270', '₹5,671.38', '₹3,652.75', '₹0']);
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹7,690'],
+      ['Cancellation charge₹200 × 2 people', '− ₹400'],
+      ['GST, 5% of the charge', '− ₹20'],
+      ['You get back', '₹7,270'],
+    ]);
+  });
+
+  test('the breakdown shows 25% of the fare once it passes the minimum', async ({ page, browser }) => {
+    await freezeTime(page, '2027-01-09T10:00');
+    await uploadTicket(page, browser);
+    // 25% of 7,690 = 1,922.50; GST 96.125; 7,690 − 2,018.625 = 5,671.375
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹7,690'],
+      ['Cancellation charge25% of the fare', '− ₹1,922.50'],
+      ['GST, 5% of the charge', '− ₹96.13'],
+      ['You get back', '₹5,671.38'],
+    ]);
+  });
+
+  test('in the last 4 hours the breakdown shows the whole fare kept', async ({ page, browser }) => {
+    await freezeTime(page, '2027-01-10T14:00');
+    await uploadTicket(page, browser);
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹7,690'],
+      ['Cancellation chargeThe whole fare', '− ₹7,690'],
+      ['You get back', '₹0'],
+    ]);
   });
 
   const stages = [
@@ -58,6 +86,11 @@ test.describe('confirmed ticket', () => {
     // Flat ₹120, no GST in Sleeper → 180. 25% = 75 < 120 → still 180. 50% = 150 → 150.
     await expectRefundNow(page, '₹180');
     await expectStages(page, ['₹180', '₹180', '₹150', '₹0']);
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹300'],
+      ['Cancellation charge₹120 × 1 person', '− ₹120'],
+      ['You get back', '₹180'],
+    ]);
   });
 
   test('GST applies to the minimum too: AC 3 Tier, 1 person, ₹500', async ({ page, browser }) => {
@@ -66,6 +99,20 @@ test.describe('confirmed ticket', () => {
     });
     // Flat ₹180 + GST = 189 → 311. 25% = 125 < 180 → 311. 50% = 250 + GST = 262.50 → 237.50.
     await expectStages(page, ['₹311', '₹311', '₹237.50', '₹0']);
+  });
+
+  test('the breakdown says when the minimum applies', async ({ page, browser }) => {
+    await freezeTime(page, '2027-01-09T10:00');
+    await uploadTicket(page, browser, {
+      travelClass: 'THIRD AC (3A)', fare: '500.00', passengers: [['CNF/B1/63/LOWER', 'CNF/B1/63/LOWER']],
+    });
+    // 25% of 500 = 125, below the ₹180 minimum; 180 + 9 GST = 189 → 311
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹500'],
+      ['Cancellation chargeMinimum, ₹180 × 1 person', '− ₹180'],
+      ['GST, 5% of the charge', '− ₹9'],
+      ['You get back', '₹311'],
+    ]);
   });
 
   test('a booking that was RAC but is now confirmed pays confirmed charges', async ({ page, browser }) => {
@@ -81,6 +128,13 @@ test.describe('confirmed ticket', () => {
     // Credit card: 1% of 7,690 = 76.90; 7,270 − 76.90 = 7,193.10
     await page.getByLabel('Paid with').selectOption('Credit Card');
     await expectRefundNow(page, '₹7,193.10');
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹7,690'],
+      ['Cancellation charge₹200 × 2 people', '− ₹400'],
+      ['GST, 5% of the charge', '− ₹20'],
+      ['Credit Card fee', '− ₹76.90'],
+      ['You get back', '₹7,193.10'],
+    ]);
     // Net banking: flat ₹10 → 7,260
     await page.getByLabel('Paid with').selectOption('Net Banking');
     await expectRefundNow(page, '₹7,260');
@@ -108,6 +162,11 @@ test.describe('RAC and waiting list', () => {
     });
     // 2 × 60 = 120; 7,690 − 120 = 7,570
     await expectRefundNow(page, '₹7,570');
+    await expectBreakdown(page, [
+      ['Ticket fare', '₹7,690'],
+      ['Cancellation charge₹60 × 2 people', '− ₹120'],
+      ['You get back', '₹7,570'],
+    ]);
   });
 
   test('waitlisted Tatkal follows the waiting-list rule', async ({ page }) => {
@@ -149,6 +208,13 @@ test.describe('Vande Bharat Sleeper', () => {
 });
 
 test.describe('tickets the timeline does not cover', () => {
+  test('the rules link points to IRCTC', async ({ page, browser }) => {
+    await uploadTicket(page, browser);
+    await page.getByText('See all charges').click();
+    await expect(page.getByRole('link', { name: "Read IRCTC's refund rules" }))
+      .toHaveAttribute('href', 'https://contents.irctc.co.in/en/RefundCancellationRules.pdf');
+  });
+
   test('confirmed Tatkal gets no refund', async ({ page, browser }) => {
     await uploadTicket(page, browser, { quota: 'TATKAL (TQ)' });
     await expect(page.getByText('Confirmed Tatkal tickets get no refund')).toBeVisible();

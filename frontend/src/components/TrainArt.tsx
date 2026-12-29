@@ -213,7 +213,7 @@ export const TrainArt = ({ trainName }: { trainName: string }) => {
   const livery = getLivery(trainName);
   return (
     <div className={`overflow-hidden bg-gradient-to-r pt-3 ${livery.backdrop}`}>
-      <p className="h-5 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-600">{livery.name}</p>
+      <p translate="no" className="h-5 px-5 text-[11px] font-semibold uppercase tracking-wider text-slate-600">{livery.name}</p>
       <svg viewBox="0 0 360 72" className="mt-1 block h-auto w-full" role="img" aria-label={`${livery.name} train`}>
         {TRACK}
         <g className="animate-train-in"><Train livery={livery} /></g>

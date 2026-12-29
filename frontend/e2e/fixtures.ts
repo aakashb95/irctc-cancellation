@@ -98,3 +98,10 @@ export const expectStages = async (page: Page, amounts: string[]) => {
   await page.getByText('See all charges').click();
   await expect(page.locator('details li span:last-child')).toHaveText(amounts);
 };
+
+/** Opens "See all charges" and checks the "If you cancel now" rows, as [label, amount]. */
+export const expectBreakdown = async (page: Page, rows: [string, string][]) => {
+  const details = page.locator('details');
+  if (!(await details.evaluate((d) => (d as HTMLDetailsElement).open))) await page.getByText('See all charges').click();
+  await expect(details.locator('dl > div')).toHaveText(rows.map(([label, amount]) => `${label}${amount}`));
+};

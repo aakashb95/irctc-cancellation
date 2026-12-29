@@ -22,7 +22,9 @@ const FLAT_RATES: Record<string, number> = {
 interface Slab {
   label: string; // when this fee applies, in plain words
   endsAt: Date;
-  charge: number;
+  basis: string; // how the charge is worked out, e.g. "₹200 × 2 people"
+  beforeGst: number;
+  charge: number; // what Indian Railways keeps, GST included
   refund: number;
 }
 
@@ -74,39 +76,64 @@ const getRule = (ticket: PNRData): Rule =>
 const getSlabs = (ticket: PNRData, paymentMethod: PaymentMethod): Slab[] => {
   const fare = ticket.bookingFare;
   const passengers = ticket.passengerList.length;
-  const fee = (amount: number) => Math.min(fare, withGst(ticket, amount));
-  const flat = (FLAT_RATES[ticket.journeyClass] ?? 60) * passengers;
+  const perPerson = (rate: number) => ({
+    beforeGst: rate * passengers,
+    basis: `${rupees(rate)} × ${passengers} ${passengers === 1 ? 'person' : 'people'}`,
+  });
+  const share = (part: number) => ({ beforeGst: part * fare, basis: `${part * 100}% of the fare` });
+  const flat = perPerson(FLAT_RATES[ticket.journeyClass] ?? 60);
+  // 25% or 50% of the fare, but never less than the flat charge.
+  const shareOrFlat = (part: number) =>
+    part * fare >= flat.beforeGst ? share(part) : { ...flat, basis: `Minimum, ${flat.basis}` };
+  const everything = { beforeGst: fare, basis: 'The whole fare', keepAll: true };
 
-  const steps: { label: string; minutesBefore: number; charge: number }[] = {
+  const steps: { label: string; minutesBefore: number; beforeGst: number; basis: string; keepAll?: boolean }[] = {
     waitlist: [
-      { label: 'More than 30 minutes before', minutesBefore: 30, charge: fee(60 * passengers) },
-      { label: 'Less than 30 minutes before', minutesBefore: 0, charge: fare },
+      { label: 'More than 30 minutes before', minutesBefore: 30, ...perPerson(60) },
+      { label: 'Less than 30 minutes before', minutesBefore: 0, ...everything },
     ],
     strict: [
-      { label: 'More than 3 days before', minutesBefore: 72 * 60, charge: fee(0.25 * fare) },
-      { label: '3 days to 8 hours before', minutesBefore: 8 * 60, charge: fee(0.5 * fare) },
-      { label: 'Less than 8 hours before', minutesBefore: 0, charge: fare },
+      { label: 'More than 3 days before', minutesBefore: 72 * 60, ...share(0.25) },
+      { label: '3 days to 8 hours before', minutesBefore: 8 * 60, ...share(0.5) },
+      { label: 'Less than 8 hours before', minutesBefore: 0, ...everything },
     ],
     standard: [
-      { label: 'More than 2 days before', minutesBefore: 48 * 60, charge: fee(flat) },
-      { label: '2 days to 12 hours before', minutesBefore: 12 * 60, charge: fee(Math.max(0.25 * fare, flat)) },
-      { label: '12 to 4 hours before', minutesBefore: 4 * 60, charge: fee(Math.max(0.5 * fare, flat)) },
-      { label: 'Less than 4 hours before', minutesBefore: 0, charge: fare },
+      { label: 'More than 2 days before', minutesBefore: 48 * 60, ...flat },
+      { label: '2 days to 12 hours before', minutesBefore: 12 * 60, ...shareOrFlat(0.25) },
+      { label: '12 to 4 hours before', minutesBefore: 4 * 60, ...shareOrFlat(0.5) },
+      { label: 'Less than 4 hours before', minutesBefore: 0, ...everything },
     ],
   }[getRule(ticket)];
 
-  return steps.map(({ label, minutesBefore, charge }) => ({
-    label,
-    endsAt: subMinutes(ticket.departure, minutesBefore),
-    charge,
-    refund: Math.max(0, calculateRefundAmount(fare, charge, paymentMethod)),
-  }));
+  return steps.map(({ label, minutesBefore, beforeGst, basis, keepAll }) => {
+    const charge = keepAll ? fare : Math.min(fare, withGst(ticket, beforeGst));
+    return {
+      label,
+      endsAt: subMinutes(ticket.departure, minutesBefore),
+      basis,
+      beforeGst: Math.min(beforeGst, charge),
+      charge,
+      refund: Math.max(0, calculateRefundAmount(fare, charge, paymentMethod)),
+    };
+  });
 };
+
+const RULES_URL = 'https://contents.irctc.co.in/en/RefundCancellationRules.pdf';
+
+const Row = ({ label, note, amount }: { label: string; note?: string; amount: string }) => (
+  <div className="flex justify-between gap-4 text-stone-600">
+    <dt>
+      {label}
+      {note && <span className="block text-xs text-stone-400">{note}</span>}
+    </dt>
+    <dd translate="no" className="shrink-0">{amount}</dd>
+  </div>
+);
 
 const RULE_NOTES: Record<Rule, string> = {
   waitlist: 'RAC and waiting list tickets only lose ₹60 per person.',
   strict: 'Vande Bharat Sleeper and Amrit Bharat tickets lose a quarter of the fare, then half.',
-  standard: "Based on Indian Railways' rules for confirmed tickets.",
+  standard: 'Confirmed tickets lose a flat charge, then a quarter of the fare, then half.',
 };
 
 const IRCTCCancellationCalculator: React.FC = () => {
@@ -231,10 +258,11 @@ const IRCTCCancellationCalculator: React.FC = () => {
             className={`flex cursor-pointer items-center justify-center gap-2 text-sm text-stone-500 transition-colors hover:text-stone-900 ${isDragging ? 'text-stone-900' : ''}`}
           >
             {loading === 'pdf' ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileText className="h-4 w-4" />}
-            <span className="underline decoration-stone-300 underline-offset-4">{loading === 'pdf' ? 'Reading your ticket…' : 'or upload your e-ticket PDF'}</span>
+            <span key={loading ?? 'idle'} className="underline decoration-stone-300 underline-offset-4">{loading === 'pdf' ? 'Reading your ticket…' : 'or upload your e-ticket PDF'}</span>
             {pdfInput}
           </label>
         )}
+        <p className="text-center text-xs text-stone-400">Your PDF is read on your device. It isn&apos;t sent anywhere.</p>
       </div>
     );
   }
@@ -245,7 +273,10 @@ const IRCTCCancellationCalculator: React.FC = () => {
     : null);
   // A reminder only helps when there's time for its alert, two hours before the deadline.
   const canRemind = Boolean(current && next && differenceInMinutes(current.endsAt, now) > 150);
-  const paymentFee = calculatePaymentCharges(ticket.bookingFare, paymentMethod);
+  // The payment fee can't take the refund below zero, so show only the part that applies.
+  const shownPaymentFee = current
+    ? Math.min(calculatePaymentCharges(ticket.bookingFare, paymentMethod), ticket.bookingFare - current.charge)
+    : 0;
   const reminder: Reminder | null = current && next ? {
     title: `Cancel train ${ticket.trainNumber} to get ${rupees(current.refund)} back`,
     details: `PNR ${ticket.pnrNumber}, ${ticket.from.code} to ${ticket.to.code} on ${istDay(ticket.departure)}. `
@@ -262,7 +293,7 @@ const IRCTCCancellationCalculator: React.FC = () => {
 
         <div className="px-6 pt-5 text-center">
           <p className="flex items-center justify-center gap-2 font-semibold text-stone-900">
-            {ticket.from.code} <ArrowRight className="h-4 w-4 text-stone-400" /> {ticket.to.code}
+            <span translate="no">{ticket.from.code}</span> <ArrowRight className="h-4 w-4 text-stone-400" /> <span translate="no">{ticket.to.code}</span>
           </p>
           <p className="mt-0.5 text-sm text-stone-500">
             {ticket.departureTimeUnknown ? istDay(ticket.departure) : when(ticket.departure)}
@@ -282,14 +313,14 @@ const IRCTCCancellationCalculator: React.FC = () => {
             <>
               <p className="text-sm text-stone-500">Cancel now and get back</p>
               <p className={`mt-1 text-5xl font-semibold tracking-tight tabular-nums ${current.refund > 0 ? 'text-stone-900' : 'text-rose-700'}`}>
-                {rupees(current.refund)}
+                <span translate="no">{rupees(current.refund)}</span>
               </p>
-              <p className="mt-2 text-sm tabular-nums text-stone-400">of {rupees(ticket.bookingFare)}</p>
+              <p className="mt-2 text-sm tabular-nums text-stone-400">of <span translate="no">{rupees(ticket.bookingFare)}</span></p>
 
               {next ? (
                 <>
                   <p className="mt-6 text-sm text-stone-600">
-                    Drops to <span className="font-medium tabular-nums text-stone-900">{rupees(next.refund)}</span> after {when(current.endsAt)}
+                    Drops to <span translate="no" className="font-medium tabular-nums text-stone-900">{rupees(next.refund)}</span> after {when(current.endsAt)}
                   </p>
                   {canRemind && reminder && <>
                   <button
@@ -321,18 +352,40 @@ const IRCTCCancellationCalculator: React.FC = () => {
             See all charges
             <ChevronDown className="h-4 w-4 transition-transform group-open:rotate-180" />
           </summary>
-          <div className="space-y-5 px-6 pb-6 text-sm">
-            <ul className="space-y-3">
-              {slabs.map((slab, index) => {
-                const isPast = now >= slab.endsAt;
-                return (
-                  <li key={slab.label} className={`flex items-baseline justify-between gap-4 ${isPast ? 'text-stone-400' : slab === current ? 'font-medium text-stone-900' : 'text-stone-600'}`}>
-                    <span>{index === slabs.length - 1 ? slab.label : `Until ${when(slab.endsAt)}`}</span>
-                    <span className="shrink-0 tabular-nums">{rupees(slab.refund)}</span>
-                  </li>
-                );
-              })}
-            </ul>
+          <div className="space-y-6 px-6 pb-6 text-sm">
+            {current && (
+              <div>
+                <p className="mb-3 text-xs font-medium uppercase tracking-wider text-stone-400">If you cancel now</p>
+                <dl className="space-y-2 tabular-nums">
+                  <Row label="Ticket fare" amount={rupees(ticket.bookingFare)} />
+                  <Row label="Cancellation charge" note={current.basis} amount={`− ${rupees(current.beforeGst)}`} />
+                  {current.charge > current.beforeGst && (
+                    <Row label="GST, 5% of the charge" amount={`− ${rupees(current.charge - current.beforeGst)}`} />
+                  )}
+                  {shownPaymentFee > 0 && (
+                    <Row label={`${paymentMethod.name} fee`} amount={`− ${rupees(shownPaymentFee)}`} />
+                  )}
+                  <div className="flex justify-between gap-4 border-t border-stone-100 pt-2 font-medium text-stone-900">
+                    <dt>You get back</dt>
+                    <dd translate="no">{rupees(current.refund)}</dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+            <div>
+              <p className="mb-3 text-xs font-medium uppercase tracking-wider text-stone-400">If you wait</p>
+              <ul className="space-y-3">
+                {slabs.map((slab, index) => {
+                  const isPast = now >= slab.endsAt;
+                  return (
+                    <li key={slab.label} className={`flex items-baseline justify-between gap-4 ${isPast ? 'text-stone-400' : slab === current ? 'font-medium text-stone-900' : 'text-stone-600'}`}>
+                      <span>{index === slabs.length - 1 ? slab.label : `Until ${when(slab.endsAt)}`}</span>
+                      <span translate="no" className="shrink-0 tabular-nums">{rupees(slab.refund)}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
             <div className="flex items-center justify-between border-t border-stone-100 pt-4 text-stone-600">
               <label htmlFor="payment">Paid with</label>
               <select
@@ -341,13 +394,19 @@ const IRCTCCancellationCalculator: React.FC = () => {
                 onChange={(e) => setPaymentMethod(paymentMethods.find(m => m.name === e.target.value) ?? paymentMethods[0])}
                 className="rounded-md bg-stone-100 py-1 pl-2.5 pr-2 text-sm text-stone-900 focus:outline-none focus:ring-2 focus:ring-stone-400"
               >
-                {paymentMethods.map((method) => <option key={method.name}>{method.name}</option>)}
+                {paymentMethods.map((method) => <option key={method.name} value={method.name}>{method.name}</option>)}
               </select>
             </div>
             <p className="text-xs leading-relaxed text-stone-400">
-              {RULE_NOTES[getRule(ticket)]}
-              {NON_AC.has(ticket.journeyClass) ? '' : ' AC tickets pay 5% GST on the charge.'}
-              {paymentFee > 0 ? ` ${paymentMethod.name} charges of ${rupees(paymentFee)} aren't refunded.` : ''}
+              {RULE_NOTES[getRule(ticket)]}{' '}
+              <a
+                href={RULES_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline decoration-stone-300 underline-offset-2 hover:text-stone-700"
+              >
+                Read IRCTC&apos;s refund rules
+              </a>
             </p>
           </div>
         </details>}
