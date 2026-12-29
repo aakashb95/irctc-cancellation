@@ -17,6 +17,7 @@ interface Livery {
   lower: string; // skirt below the waist line
   stripe?: string; // thin line at the waist
   band?: string; // band behind the windows
+  ends?: string; // diagonal panels at both ends of each coach
   pattern?: 'swirl' | 'damask' | 'leaf';
   patternColor?: string;
   engine: Engine;
@@ -54,10 +55,11 @@ const LIVERIES: [RegExp, Livery][] = [
   }],
 ];
 
-// Mail and Express rakes: ochre yellow coaches with a blue waist band.
+// Mail and Express rakes in the Utkrisht livery: ochre coaches with a maroon-brown
+// waist stripe and diagonal maroon panels at each end.
 const EXPRESS: Livery = {
-  name: 'Mail / Express', roof: '#9aa1aa', upper: '#e0a526', lower: '#e0a526', stripe: '#1e4d99', band: '#1e4d99',
-  engine: 'wap4', backdrop: 'from-amber-50 to-sky-50',
+  name: 'Mail / Express', roof: '#9aa1aa', upper: '#dfc184', lower: '#dfc184', stripe: '#8f2026', ends: '#8f2026',
+  engine: 'wap4', backdrop: 'from-amber-50 to-stone-100',
 };
 
 const SPECIAL = /\bSPL\b|SPECIAL|SUMMER/;
@@ -105,6 +107,7 @@ const Coach = ({ x, livery }: { x: number; livery: Livery }) => (
       {livery.pattern && <rect x="0" y="24" width="100" height="20" fill="url(#livery-pattern)" />}
       {livery.band && <rect x="0" y="27" width="100" height="13" fill={livery.band} />}
       {livery.stripe && <rect x="0" y="43" width="100" height="2.5" fill={livery.stripe} />}
+      {livery.ends && <path d="M0 20 9 58H0zM100 20 91 58h9z" fill={livery.ends} />}
       <rect x="0" y="18" width="100" height="6" fill={livery.roof} />
     </g>
     <rect x="0" y="18" width="100" height="40" rx="5" fill="none" stroke="#0f172a" strokeOpacity="0.15" />
@@ -132,7 +135,8 @@ const EngineArt = ({ engine, livery, x = 268 }: { engine: Engine; livery: Livery
         <g transform={`translate(${x} 0)`}>
           <path d="M0 18h52c18 0 34 14 38 32l2 8H0z" fill={livery.upper} stroke="#0f172a" strokeOpacity="0.15" />
           <path d="M0 18h52c6 0 12 2 17 5H0z" fill={livery.roof} />
-          <path d="M58 24c12 3 22 12 26 24H60z" fill={WINDOW_GLASS} opacity="0.9" />
+          {/* The windscreen ends above the blue waist stripe, as on the real nose. */}
+          <path d="M58 24c10 2.5 17.5 8 21.5 16H60z" fill={WINDOW_GLASS} opacity="0.9" />
           <path d="M0 43h86l1 2.5H0z" fill={livery.stripe} />
           {[8, 26].map((wx) => <rect key={wx} x={wx} y="29" width="12" height="9" rx="2" fill={WINDOW_GLASS} opacity="0.85" />)}
           <Wheels xs={[16, 28, 64, 76]} />
